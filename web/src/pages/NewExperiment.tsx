@@ -6,11 +6,7 @@ import { FolderPicker, useAction } from '../components';
 import { ARM_BLURB, ARM_LABEL } from '../lib';
 import { ARM_KEYS, type ArmKey, type Experiment } from '../types';
 
-const MODELS = [
-  { id: 'sonnet', label: 'Sonnet' },
-  { id: 'opus', label: 'Opus' },
-  { id: 'haiku', label: 'Haiku' },
-];
+const MODEL_LABEL: Record<string, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku', auto: 'Auto' };
 
 export function NewExperimentPage() {
   const meta = useMeta();
@@ -32,13 +28,23 @@ export function NewExperimentPage() {
     if (sourcePath && !name) setName(sourcePath.split(/[\\/]/).filter(Boolean).pop() || '');
   }, [sourcePath]);
 
+  const agentInfo = meta?.agents.find((a) => a.id === agent);
+  const models = agentInfo?.models?.length ? agentInfo.models : ['sonnet', 'opus', 'haiku'];
+  const isCopilot = agent === 'github-copilot';
+  const pickAgent = (id: string) => {
+    setAgent(id);
+    const info = meta?.agents.find((a) => a.id === id);
+    setModel(info?.defaultModel || info?.models?.[0] || 'sonnet');
+    setCustomModel('');
+  };
+
   const toggle = (a: ArmKey) => setArms((s) => (s.includes(a) ? s.filter((x) => x !== a) : [...s, a]));
   const usesGraphify = arms.includes('graphify') || arms.includes('both');
 
   const submit = () => run(async () => {
     const exp = await api<Experiment>('POST', '/api/experiments', {
       name, sourcePath, arms, agent, model: customModel.trim() || model,
-      graphifyInitMode: gMode, setupCommand, parallel, maxBudgetUsd: budget ? Number(budget) : null,
+      graphifyInitMode: gMode, setupCommand, parallel, maxBudgetUsd: budget && !isCopilot ? Number(budget) : null,
     });
     nav(`/e/${exp.id}`);
   });
@@ -90,20 +96,24 @@ export function NewExperimentPage() {
           <div className="grid-2">
             <div className="field">
               <label htmlFor="agent">Coding agent</label>
-              <select id="agent" className="select" value={agent} onChange={(e) => setAgent(e.target.value)}>
+              <select id="agent" className="select" value={agent} onChange={(e) => pickAgent(e.target.value)}>
                 {meta?.agents.map((a) => <option key={a.id} value={a.id} disabled={!a.available}>{a.name}{a.available ? '' : ' (planned)'}</option>)}
               </select>
-              <span className="help">Adapters are pluggable. See server/agents/index.js.</span>
+              <span className="help">
+                {isCopilot
+                  ? 'Rosetta arms load Rosetta’s Copilot plugin. Graphify arms get its Copilot skill in .github/skills. Usage is reported in AI credits.'
+                  : 'Adapters are pluggable. See server/agents/index.js.'}
+              </span>
             </div>
             <div className="field">
               <span className="label" id="model-l">Model</span>
               <div className="row">
                 <div className="seg" role="group" aria-labelledby="model-l">
-                  {MODELS.map((m) => <button key={m.id} type="button" aria-pressed={!customModel && model === m.id} onClick={() => { setModel(m.id); setCustomModel(''); }}>{m.label}</button>)}
+                  {models.map((m) => <button key={m} type="button" aria-pressed={!customModel && model === m} onClick={() => { setModel(m); setCustomModel(''); }}>{MODEL_LABEL[m] || m}</button>)}
                 </div>
                 <input className="input code" style={{ flex: 1, minWidth: 140 }} value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="or model id" aria-label="Custom model id" />
               </div>
-              <span className="help">Every arm uses the same model. Rosetta recommends a Sonnet-class model.</span>
+              <span className="help">{agentInfo?.modelHint || 'Every arm uses the same model.'}{isCopilot ? ' Pick one fixed model for a fair comparison; Auto may route arms to different models.' : ''}</span>
             </div>
             {usesGraphify && (
               <div className="field">
@@ -128,11 +138,13 @@ export function NewExperimentPage() {
               <input id="setup" className="input code" value={setupCommand} onChange={(e) => setSetupCommand(e.target.value)} placeholder="npm ci" />
               <span className="help">Runs once in every workspace after cloning, for example to install dependencies for the tests.</span>
             </div>
-            <div className="field">
-              <label htmlFor="budget">Budget cap per agent session, USD (optional)</label>
-              <input id="budget" className="input code" type="number" min="0" step="0.5" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" />
-              <span className="help">Passed to the agent as --max-budget-usd.</span>
-            </div>
+            {!isCopilot && (
+              <div className="field">
+                <label htmlFor="budget">Budget cap per agent session, USD (optional)</label>
+                <input id="budget" className="input code" type="number" min="0" step="0.5" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" />
+                <span className="help">Passed to the agent as --max-budget-usd.</span>
+              </div>
+            )}
           </div>
         </section>
 

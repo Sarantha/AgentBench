@@ -67,6 +67,14 @@ export const claudeCode = {
   id: 'claude-code',
   name: 'Claude Code',
   supportsPlugins: true,
+  /** Folder under rosetta/plugins/ loaded with --plugin-dir in Rosetta arms. */
+  rosettaPlugin: 'rosetta-claude',
+  /** Platform name for `graphify install --project`. */
+  graphifyPlatform: 'claude',
+  costUnit: 'usd',
+  models: ['sonnet', 'opus', 'haiku'],
+  defaultModel: 'sonnet',
+  modelHint: 'Every arm uses the same model. Rosetta recommends a Sonnet-class model.',
 
   async detect() {
     const r = await runCmd(await exe(), ['--version']);

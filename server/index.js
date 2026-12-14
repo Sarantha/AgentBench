@@ -6,7 +6,7 @@ import { ROOT, HOME, loadAll, list, get, remove } from './store.js';
 import { sseHandler } from './events.js';
 import { listDir } from './fsbrowse.js';
 import { checkPrereqs, install } from './prereqs.js';
-import { adapters, plannedAdapters } from './agents/index.js';
+import { describeAdapters, plannedAdapters } from './agents/index.js';
 import { parseSuite } from './testsuite.js';
 import { SPEC_FORMAT, TESTS_FORMAT, DEFAULT_PROMPTS } from './prompts.js';
 import * as P from './pipeline.js';
@@ -31,7 +31,7 @@ const exp404 = (id) => { const e = get(id); if (!e) throw new Error('Experiment 
 app.get('/api/events', sseHandler);
 app.get('/api/meta', h(() => ({
   arms: P.ARMS,
-  agents: Object.values(adapters).map((a) => ({ id: a.id, name: a.name, available: true })).concat(plannedAdapters.map((a) => ({ ...a, available: false }))),
+  agents: describeAdapters().map((a) => ({ ...a, available: true })).concat(plannedAdapters.map((a) => ({ ...a, available: false }))),
   formats: { spec: SPEC_FORMAT, tests: TESTS_FORMAT },
   defaultPrompts: DEFAULT_PROMPTS,
   platform: process.platform,

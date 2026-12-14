@@ -9,7 +9,7 @@ import { get, update, touch, newId, expDir, logFile, create } from './store.js';
 import { emit } from './events.js';
 import { getAdapter } from './agents/index.js';
 import { runCmd } from './proc.js';
-import { ROSETTA_PLUGIN_DIR, graphifyExe, ensureGraphifyShims, withPathPrepended } from './prereqs.js';
+import { ROSETTA_DIR, graphifyExe, ensureGraphifyShims, withPathPrepended } from './prereqs.js';
 import { createArmWorkspace, commitAll, diffStats, diffText, headSha, resetWorkingTree, git } from './workspace.js';
 import {
   DEFAULT_PROMPTS, HARNESS_SYSTEM_PROMPT, GATE_START, extractBlock, render,
@@ -28,7 +28,10 @@ const READ_ONLY_SYSTEM = 'You are running inside AgentBench, a headless benchmar
 const now = () => new Date().toISOString();
 
 export const armPath = (expId, arm) => path.join(expDir(expId), 'arms', arm || REFERENCE);
-const zeroTotals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, durationMs: 0, turns: 0, segments: 0 });
+const zeroTotals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, credits: 0, premiumRequests: 0, durationMs: 0, turns: 0, segments: 0 });
+
+/** Rosetta ships one plugin build per agent; each adapter names the folder it loads. */
+const rosettaPluginDir = (adapter) => path.join(ROSETTA_DIR, 'plugins', adapter.rosettaPlugin || 'rosetta-claude');
 
 const controllers = new Map(); // taskId -> AbortController
 function controller(taskId) {
@@ -196,7 +199,8 @@ async function runAgentStep(expId, taskId, step, prompt, resume) {
     prompt,
     resume,
     model: exp.model,
-    pluginDirs: step.rosetta ? [ROSETTA_PLUGIN_DIR] : [],
+    pluginDirs: step.rosetta ? [rosettaPluginDir(adapter)] : [],
+    readOnly: !!step.readOnly,
     appendSystemPrompt: step.readOnly ? READ_ONLY_SYSTEM : HARNESS_SYSTEM_PROMPT,
     disallowedTools: step.readOnly ? ['Edit', 'Write', 'NotebookEdit', 'Bash', 'AskUserQuestion'] : ['AskUserQuestion'],
     maxBudgetUsd: exp.maxBudgetUsd || undefined,
@@ -218,13 +222,16 @@ async function runAgentStep(expId, taskId, step, prompt, resume) {
     const seg = t.segments.find((s) => s.id === segId);
     Object.assign(seg, {
       endedAt: now(), sessionId: res.sessionId, usage: res.usage, costUsd: res.costUsd,
+      credits: res.credits || 0, premiumRequests: res.premiumRequests || 0,
       turns: res.turns, durationMs: res.durationMs, isError: res.isError, error: res.error,
       models: res.models, resultText: (res.resultText || '').slice(-20000),
     });
     const tt = t.totals;
     tt.input += res.usage.input; tt.output += res.usage.output;
     tt.cacheRead += res.usage.cacheRead; tt.cacheWrite += res.usage.cacheWrite;
-    tt.costUsd += res.costUsd || 0; tt.durationMs += res.durationMs; tt.turns += res.turns || 0; tt.segments++;
+    tt.costUsd += res.costUsd || 0; tt.credits = (tt.credits || 0) + (res.credits || 0);
+    tt.premiumRequests = (tt.premiumRequests || 0) + (res.premiumRequests || 0);
+    tt.durationMs += res.durationMs; tt.turns += res.turns || 0; tt.segments++;
     t.live = null;
     const s = t.steps.find((x) => x.id === step.id);
     if (s && res.sessionId) s.sessionId = res.sessionId;
@@ -331,6 +338,17 @@ const FNS = {
         e.armState[arm] = { ...(e.armState[arm] || {}), path: armPath(expId, arm), baseCommit: sha };
       });
     }
+  },
+
+  async moveCopilotSkill({ cwd, log }) {
+    const from = path.join(cwd, '.copilot', 'skills', 'graphify');
+    const to = path.join(cwd, '.github', 'skills', 'graphify');
+    if (!fs.existsSync(path.join(from, 'SKILL.md'))) throw new Error('Graphify did not write .copilot/skills/graphify/SKILL.md.');
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.rmSync(to, { recursive: true, force: true });
+    fs.cpSync(from, to, { recursive: true });
+    fs.rmSync(path.join(cwd, '.copilot'), { recursive: true, force: true });
+    log('Graphify skill is now at .github/skills/graphify/SKILL.md.');
   },
 
   async graphifyCost({ expId, taskId, cwd, log }) {
@@ -467,13 +485,14 @@ export function createExperiment(input) {
   if (!fs.existsSync(sourcePath) || !fs.statSync(sourcePath).isDirectory()) throw new Error('The selected repository folder does not exist.');
   const arms = (input.arms || []).filter((a) => ARMS[a]);
   if (!arms.length) throw new Error('Select at least one arm.');
+  const adapter = getAdapter(input.agent || 'claude-code');
   const exp = {
     id: newId('x_'),
     name: String(input.name || path.basename(sourcePath)).slice(0, 120),
     sourcePath,
     createdAt: now(),
-    agent: input.agent || 'claude-code',
-    model: input.model || 'sonnet',
+    agent: adapter.id,
+    model: input.model || adapter.defaultModel || 'sonnet',
     graphifyInitMode: input.graphifyInitMode === 'cli' ? 'cli' : 'agent',
     setupCommand: (input.setupCommand || '').trim(),
     maxBudgetUsd: Number(input.maxBudgetUsd) || null,
@@ -506,7 +525,15 @@ function initSteps(exp, arm) {
   const a = ARMS[arm];
   const steps = [];
   if (a.graphify) {
-    steps.push({ id: 'gfx-install', type: 'cmd', label: 'Install Graphify skill into this workspace (--project)', command: '{{graphify}} install --project' });
+    const platform = getAdapter(exp.agent).graphifyPlatform || 'claude';
+    if (platform === 'copilot') {
+      // Graphify's Copilot install writes .copilot/skills/, which Copilot CLI does not read as a
+      // project skill folder; the next step moves it to .github/skills/, which it does read.
+      steps.push({ id: 'gfx-install', type: 'cmd', label: 'Install Graphify skill for Copilot into this workspace (--project)', command: '{{graphify}} copilot install --project' });
+      steps.push({ id: 'gfx-copilot-skill', type: 'fn', fn: 'moveCopilotSkill', label: 'Move the Graphify skill to .github/skills (where Copilot CLI looks)' });
+    } else {
+      steps.push({ id: 'gfx-install', type: 'cmd', label: 'Install Graphify skill into this workspace (--project)', command: `{{graphify}} install --project${platform === 'claude' ? '' : ` --platform ${platform}`}` });
+    }
     if (exp.graphifyInitMode === 'cli') {
       steps.push({ id: 'gfx-extract', type: 'cmd', label: 'Build knowledge graph (code-only, no LLM)', command: '{{graphify}} extract . --code-only' });
       steps.push({ id: 'gfx-cluster', type: 'cmd', label: 'Cluster graph + report (no LLM labels)', command: '{{graphify}} cluster-only . --no-label', allowFail: true });

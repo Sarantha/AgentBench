@@ -6,7 +6,8 @@ import {
 import { api, useExperiment, useMeta } from '../api';
 import { ArmChip, BarChart, Empty, Kpi, TaskCard, useAction, type BarRow } from '../components';
 import {
-  ARM_BLURB, ARM_LABEL, armSummary, fmtDuration, fmtInt, fmtPct, fmtTokens, fmtUsd, harnessOverhead, isActive, tokensOf, addTotals,
+  ARM_BLURB, ARM_LABEL, armSummary, fmtDuration, fmtInt, fmtPct, fmtTokens, harnessOverhead, isActive, tokensOf, addTotals,
+  CostUnitContext, costLabel, costUnitFor, costValue, fmtCost, fmtCostNumber, useCostUnit,
   type ArmSummary,
 } from '../lib';
 import type { ArmKey, Experiment } from '../types';
@@ -23,17 +24,20 @@ const TABS = [
 export function ExperimentPage() {
   const { id, '*': rest = '' } = useParams();
   const exp = useExperiment(id);
+  const meta = useMeta();
   const [tab, sub] = rest.split('/');
   if (!exp) return <div className="page"><Empty icon={<FlaskConical size={36} />} title="Loading experiment…" /></div>;
+  const agentName = meta?.agents.find((a) => a.id === exp.agent)?.name || exp.agent;
   const waiting = (kind: string[]) => Object.values(exp.tasks).filter((t) => t.status === 'awaiting_input' && kind.includes(t.kind)).length;
   const badges: Record<string, number> = { init: waiting(['init']), features: waiting(['implement', 'spec', 'tests']) };
   return (
+    <CostUnitContext.Provider value={costUnitFor(exp, meta)}>
     <div className="page">
       <div className="crumbs"><Link to="/">Experiments</Link><ChevronRight size={12} aria-hidden /><span>{exp.name}</span></div>
       <div className="page-head">
         <div>
           <h1>{exp.name}</h1>
-          <p className="sub mono" style={{ fontSize: 12 }}>{exp.sourcePath} · {exp.agent} · model {exp.model}{exp.arms.some((a) => a === 'graphify' || a === 'both') ? ` · graphify init: ${exp.graphifyInitMode}` : ''}</p>
+          <p className="sub mono" style={{ fontSize: 12 }}>{exp.sourcePath} · {agentName} · model {exp.model}{exp.arms.some((a) => a === 'graphify' || a === 'both') ? ` · graphify init: ${exp.graphifyInitMode}` : ''}</p>
         </div>
         <div className="row" style={{ gap: 14 }}>{exp.arms.map((a) => <ArmChip key={a} arm={a} />)}</div>
       </div>
@@ -51,11 +55,13 @@ export function ExperimentPage() {
       {tab === 'results' && <ResultsTab exp={exp} />}
       {tab === 'settings' && <SettingsTab exp={exp} />}
     </div>
+    </CostUnitContext.Provider>
   );
 }
 
 // ---------------- Overview ----------------
 function OverviewTab({ exp }: { exp: Experiment }) {
+  const unit = useCostUnit();
   const prep = exp.tasks[exp.prepareTaskId || ''];
   const sums = exp.arms.map((a) => armSummary(exp, a));
   const initDone = exp.arms.every((a) => exp.armState[a]?.initialized);
@@ -92,7 +98,7 @@ function OverviewTab({ exp }: { exp: Experiment }) {
           return (
             <Kpi key={s.arm} color={`var(--arm-${s.arm})`} label={ARM_LABEL[s.arm]}
               value={fmtTokens(tokensOf(tot))}
-              sub={<>{fmtUsd(tot.costUsd)} · accuracy {fmtPct(s.accuracy)}</>} />
+              sub={<>{fmtCost(tot, unit)} · accuracy {fmtPct(s.accuracy)}</>} />
           );
         })}
       </div>
@@ -102,9 +108,10 @@ function OverviewTab({ exp }: { exp: Experiment }) {
 }
 
 function ComparisonCharts({ exp, sums }: { exp: Experiment; sums: ArmSummary[] }) {
+  const unit = useCostUnit();
   const tip = (t: ReturnType<typeof addTotals>): [string, string][] => [
     ['Input', fmtInt(t.input)], ['Output', fmtInt(t.output)], ['Cache write', fmtInt(t.cacheWrite)], ['Cache read', fmtInt(t.cacheRead)],
-    ['Cost', fmtUsd(t.costUsd)], ['Agent time', fmtDuration(t.durationMs)],
+    [costLabel(unit), fmtCost(t, unit)], ['Agent time', fmtDuration(t.durationMs)],
   ];
   const tokRows = (pick: (s: ArmSummary) => ReturnType<typeof addTotals>): BarRow[] => sums.map((s) => ({
     key: s.arm, label: ARM_LABEL[s.arm], color: `var(--arm-${s.arm})`, value: tokensOf(pick(s)), display: fmtTokens(tokensOf(pick(s))), tip: tip(pick(s)),
@@ -123,8 +130,8 @@ function ComparisonCharts({ exp, sums }: { exp: Experiment; sums: ArmSummary[] }
       <div className="card"><div className="card-head"><h2>Initialization tokens</h2><span className="hint">Making the repo tool-ready</span></div><div className="card-pad"><BarChart ariaLabel="Initialization tokens by arm" rows={tokRows((s) => s.init)} /></div></div>
       <div className="card"><div className="card-head"><h2>Implementation tokens</h2><span className="hint">All features, latest attempt</span></div><div className="card-pad"><BarChart ariaLabel="Implementation tokens by arm" rows={tokRows((s) => s.impl)} /></div></div>
       <div className="card"><div className="card-head"><h2>Accuracy</h2><span className="hint">Weighted hidden-test score, mean across features</span></div><div className="card-pad"><BarChart ariaLabel="Accuracy by arm" rows={accRows} max={1} /></div></div>
-      <div className="card"><div className="card-head"><h2>Total cost</h2><span className="hint">Init + implementation</span></div><div className="card-pad">
-        <BarChart ariaLabel="Total cost by arm" rows={sums.map((s) => { const t = addTotals(s.init, s.impl); return { key: s.arm, label: ARM_LABEL[s.arm], color: `var(--arm-${s.arm})`, value: t.costUsd, display: fmtUsd(t.costUsd), tip: tip(t) }; })} />
+      <div className="card"><div className="card-head"><h2>{unit === 'usd' ? 'Total cost' : 'Total AI credits'}</h2><span className="hint">Init + implementation</span></div><div className="card-pad">
+        <BarChart ariaLabel={`${unit === 'usd' ? 'Total cost' : 'Total AI credits'} by arm`} rows={sums.map((s) => { const t = addTotals(s.init, s.impl); return { key: s.arm, label: ARM_LABEL[s.arm], color: `var(--arm-${s.arm})`, value: costValue(t, unit), display: fmtCost(t, unit), tip: tip(t) }; })} />
       </div></div>
     </div>
   );
@@ -177,10 +184,14 @@ function ResultsTab({ exp }: { exp: Experiment }) {
   const overhead = harnessOverhead(exp);
   const tot = (s: ArmSummary) => addTotals(s.init, s.impl);
   const perPass = (s: ArmSummary, v: number) => (s.passed ? v / s.passed : null);
+  const unit = useCostUnit();
+  const cv = (t: ReturnType<typeof addTotals>) => costValue(t, unit);
+  const fmtC = (n: number) => fmtCostNumber(n, unit);
+  const cLabel = costLabel(unit);
   const rows: { section?: string; label?: string; better?: Better; vals?: (number | null)[]; fmt?: (n: number) => string }[] = [
     { section: 'Initialization' },
     { label: 'Tokens', better: 'low', vals: sums.map((s) => tokensOf(s.init)), fmt: fmtTokens },
-    { label: 'Cost', better: 'low', vals: sums.map((s) => s.init.costUsd), fmt: fmtUsd },
+    { label: cLabel, better: 'low', vals: sums.map((s) => cv(s.init)), fmt: fmtC },
     { label: 'Agent time', better: 'low', vals: sums.map((s) => s.init.durationMs), fmt: fmtDuration },
     { label: 'Files generated', better: null, vals: exp.arms.map((a) => exp.armState[a]?.initStats?.filesChanged ?? null), fmt: fmtInt },
     { section: 'Implementation (all features)' },
@@ -189,7 +200,7 @@ function ResultsTab({ exp }: { exp: Experiment }) {
     { label: '· output', better: 'low', vals: sums.map((s) => s.impl.output), fmt: fmtTokens },
     { label: '· cache write', better: 'low', vals: sums.map((s) => s.impl.cacheWrite), fmt: fmtTokens },
     { label: '· cache read', better: 'low', vals: sums.map((s) => s.impl.cacheRead), fmt: fmtTokens },
-    { label: 'Cost', better: 'low', vals: sums.map((s) => s.impl.costUsd), fmt: fmtUsd },
+    { label: cLabel, better: 'low', vals: sums.map((s) => cv(s.impl)), fmt: fmtC },
     { label: 'Agent time', better: 'low', vals: sums.map((s) => s.impl.durationMs), fmt: fmtDuration },
     { label: 'Agent turns', better: 'low', vals: sums.map((s) => s.impl.turns), fmt: fmtInt },
     { label: 'Human gates (all phases)', better: 'low', vals: sums.map((s) => s.gates), fmt: fmtInt },
@@ -200,10 +211,10 @@ function ResultsTab({ exp }: { exp: Experiment }) {
     { label: 'Weighted test score', better: 'high', vals: sums.map((s) => s.accuracy), fmt: (n) => fmtPct(n) },
     { label: 'Cases passed', better: 'high', vals: sums.map((s) => (s.total ? s.passed : null)), fmt: fmtInt },
     { label: 'Tokens per passed case', better: 'low', vals: sums.map((s) => perPass(s, tokensOf(tot(s)))), fmt: fmtTokens },
-    { label: 'Cost per passed case', better: 'low', vals: sums.map((s) => perPass(s, tot(s).costUsd)), fmt: fmtUsd },
+    { label: `${cLabel} per passed case`, better: 'low', vals: sums.map((s) => perPass(s, cv(tot(s)))), fmt: fmtC },
     { section: 'Total (init + implementation)' },
     { label: 'Tokens', better: 'low', vals: sums.map((s) => tokensOf(tot(s))), fmt: fmtTokens },
-    { label: 'Cost', better: 'low', vals: sums.map((s) => tot(s).costUsd), fmt: fmtUsd },
+    { label: cLabel, better: 'low', vals: sums.map((s) => cv(tot(s))), fmt: fmtC },
     { section: 'Evaluation overhead (not attributed to arms)' },
     { label: 'LLM-judge tokens', better: null, vals: sums.map((s) => tokensOf(s.judge)), fmt: fmtTokens },
   ];
@@ -261,7 +272,7 @@ function ResultsTab({ exp }: { exp: Experiment }) {
           </table>
         </div>
         <div className="card-pad small muted" style={{ borderTop: '1px solid var(--line)' }}>
-          Writing specs and tests is harness overhead shared by all arms: {fmtTokens(tokensOf(overhead))} tokens · {fmtUsd(overhead.costUsd)}.
+          Writing specs and tests is harness overhead shared by all arms: {fmtTokens(tokensOf(overhead))} tokens · {fmtCost(overhead, unit)}.
           Token totals include fresh input, output, cache writes and cache reads, taken from the agent's per-model usage report, which includes subagents.
         </div>
       </div>
@@ -317,7 +328,9 @@ function SettingsTab({ exp }: { exp: Experiment }) {
         <h2>Run settings</h2>
         <div className="grid-2">
           <div className="field"><label htmlFor="m">Model</label><input id="m" className="input code" value={model} onChange={(e) => setModel(e.target.value)} /><span className="help">Applies to tasks started after saving. Keep it the same across arms for a fair comparison.</span></div>
-          <div className="field"><label htmlFor="b">Budget cap per agent session (USD)</label><input id="b" className="input code" type="number" min="0" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" /></div>
+          {exp.agent === 'github-copilot'
+            ? <div className="field"><span className="label">Budget cap</span><span className="help">Copilot meters AI credits, not dollars, so AgentBench sets no per-session cap. Watch usage on the Initialize and Features tabs.</span></div>
+            : <div className="field"><label htmlFor="b">Budget cap per agent session (USD)</label><input id="b" className="input code" type="number" min="0" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" /></div>}
         </div>
       </div>
       <div className="card card-pad stack">

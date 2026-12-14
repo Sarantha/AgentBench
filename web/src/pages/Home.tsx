@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Download, FlaskConical, Plus, RefreshCw, Wrench } from 'lucide-react';
-import { api, useExperiments } from '../api';
+import { AlertTriangle, Download, FlaskConical, LogIn, Plus, RefreshCw, Wrench } from 'lucide-react';
+import { api, useExperiments, useMeta } from '../api';
 import { ArmChip, Empty, StatusPill, useAction } from '../components';
-import { armSummary, fmtTime, fmtTokens, fmtUsd, tokensOf, addTotals, fmtPct, zeroTotals } from '../lib';
+import { armSummary, fmtTime, fmtTokens, tokensOf, addTotals, fmtPct, zeroTotals, costUnitFor, fmtCost } from '../lib';
 
 interface Prereqs {
   [k: string]: any;
@@ -12,6 +12,7 @@ interface Prereqs {
 
 const TOOLS: { key: string; name: string; what: string; install?: string; installLabel?: string }[] = [
   { key: 'claude-code', name: 'Claude Code', what: 'Coding agent (headless, stream-json token reporting)' },
+  { key: 'github-copilot', name: 'GitHub Copilot CLI', what: 'Coding agent. Installed into AgentBench’s tools folder, not globally.', install: 'copilot', installLabel: 'Install / update' },
   { key: 'git', name: 'Git', what: 'Workspace isolation and diffs' },
   { key: 'rosetta', name: 'Rosetta plugin', what: 'Cloned into AgentBench and loaded per arm with --plugin-dir', install: 'rosetta', installLabel: 'Clone / update' },
   { key: 'uv', name: 'uv', what: 'Python tool installer used for Graphify', install: 'uv', installLabel: 'Install' },
@@ -42,15 +43,29 @@ export function PrereqPanel() {
           <tbody>
             {TOOLS.map((t) => {
               const s = p?.[t.key];
+              const optional = t.key === 'github-copilot';
+              const signedOut = s?.ok && s.loggedIn === false;
               return (
                 <tr key={t.key}>
                   <td style={{ width: 170, fontWeight: 600 }}>{t.name}</td>
-                  <td style={{ width: 120 }}>{!p ? <StatusPill status="queued" /> : s?.ok ? <span className="pill ok">Ready</span> : <span className="pill fail">Missing</span>}</td>
-                  <td className="small muted">{s?.ok ? <span className="mono">{s.version || s.path}</span> : t.what}</td>
+                  <td style={{ width: 130 }}>
+                    {!p ? <StatusPill status="queued" />
+                      : signedOut ? <span className="pill warn">Not signed in</span>
+                      : s?.ok ? <span className="pill ok">Ready</span>
+                      : optional ? <span className="pill idle">Optional</span>
+                      : <span className="pill fail">Missing</span>}
+                  </td>
+                  <td className="small muted">
+                    {s?.ok ? <span className="mono">{s.version || s.path}{s.tokenEnv ? ` · signed in via ${s.tokenEnv}` : ''}</span> : (s?.error || t.what)}
+                    {signedOut && <div>Sign in once with your GitHub account that has Copilot, or set COPILOT_GITHUB_TOKEN before starting AgentBench.</div>}
+                  </td>
                   <td style={{ textAlign: 'right' }}>
-                    {t.install && (
-                      <button className="btn sm" disabled={busy} onClick={() => install(t.install!)}><Download size={13} /> {t.installLabel}</button>
-                    )}
+                    <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                      {signedOut && <button className="btn sm primary" disabled={busy} onClick={() => install('copilot-login')}><LogIn size={13} /> Sign in</button>}
+                      {t.install && (
+                        <button className="btn sm" disabled={busy} onClick={() => install(t.install!)}><Download size={13} /> {t.installLabel}</button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
@@ -72,6 +87,7 @@ export function PrereqPanel() {
 
 export function HomePage() {
   const { experiments, loaded } = useExperiments();
+  const meta = useMeta();
   const nav = useNavigate();
   return (
     <div className="page">
@@ -106,7 +122,7 @@ export function HomePage() {
                         <td><div className="row" style={{ gap: 12 }}>{e.arms.map((a) => <ArmChip key={a} arm={a} short />)}</div></td>
                         <td className="num">{e.features.length}</td>
                         <td className="num">{all ? fmtTokens(tokensOf(all)) : '—'}</td>
-                        <td className="num">{all ? fmtUsd(all.costUsd) : '—'}</td>
+                        <td className="num">{all ? fmtCost(all, costUnitFor(e, meta)) : '—'}</td>
                         <td className="num">{best ? <span className="row" style={{ justifyContent: 'flex-end', gap: 8 }}><ArmChip arm={best.arm} short /> {fmtPct(best.accuracy)}</span> : '—'}</td>
                         <td className="small muted">{fmtTime(e.createdAt)}</td>
                       </tr>

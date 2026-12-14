@@ -2,7 +2,8 @@ export type ArmKey = 'baseline' | 'rosetta' | 'graphify' | 'both';
 export const ARM_KEYS: ArmKey[] = ['baseline', 'rosetta', 'graphify', 'both'];
 
 export interface Usage { input: number; output: number; cacheRead: number; cacheWrite: number }
-export interface Totals extends Usage { costUsd: number; durationMs: number; turns: number; segments: number }
+/** costUsd for Claude Code; credits (AI credits) and premiumRequests for GitHub Copilot. */
+export interface Totals extends Usage { costUsd: number; credits?: number; premiumRequests?: number; durationMs: number; turns: number; segments: number }
 
 export type TaskStatus = 'queued' | 'running' | 'awaiting_input' | 'done' | 'failed' | 'cancelled' | 'interrupted';
 
@@ -75,7 +76,10 @@ export interface LogEntry {
 
 export interface Meta {
   arms: Record<ArmKey, { key: ArmKey; label: string; rosetta: boolean; graphify: boolean }>;
-  agents: { id: string; name: string; available: boolean }[];
+  agents: {
+    id: string; name: string; available: boolean;
+    costUnit?: 'usd' | 'credits'; models?: string[]; defaultModel?: string; modelHint?: string;
+  }[];
   formats: { spec: string; tests: string };
   defaultPrompts: Record<string, string>;
   platform: string; home: string;

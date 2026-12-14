@@ -4,7 +4,7 @@ import {
   Loader2, MessageSquareReply, RotateCcw, Square, Terminal, X, XCircle, ArrowUp, Play,
 } from 'lucide-react';
 import { api, useTaskLog } from './api';
-import { ARM_LABEL, STATUS_LABEL, fmtDuration, fmtInt, fmtTokens, fmtUsd, taskUsage, tokensOf } from './lib';
+import { ARM_LABEL, STATUS_LABEL, costLabel, fmtCost, fmtDuration, fmtInt, fmtTokens, taskUsage, tokensOf, useCostUnit } from './lib';
 import type { ArmKey, Experiment, LogEntry, Task } from './types';
 
 // ---------- toasts ----------
@@ -108,6 +108,9 @@ export function Modal({ title, onClose, children, footer, wide }: { title: React
 export function TokenPanel({ task, compact }: { task?: Task; compact?: boolean }) {
   const u = taskUsage(task);
   const live = !!task?.live;
+  const unit = useCostUnit();
+  // Copilot reports usage only when a session ends, so a running session shows no live counters.
+  const pendingReport = unit === 'credits' && task?.status === 'running' && !live;
   return (
     <div className="stack" style={{ gap: 8 }}>
       <div className="tok-total">
@@ -116,8 +119,8 @@ export function TokenPanel({ task, compact }: { task?: Task; compact?: boolean }
           <div className="big" title={fmtInt(tokensOf(u))}>{fmtTokens(tokensOf(u))}</div>
         </div>
         <div style={{ textAlign: 'right' }}>
-          <div className="small muted">Cost</div>
-          <div className="mono tnum" style={{ fontWeight: 600 }}>{live ? '…' : fmtUsd(u.costUsd)}</div>
+          <div className="small muted">{costLabel(unit)}</div>
+          <div className="mono tnum" style={{ fontWeight: 600 }} title={unit === 'credits' && u.premiumRequests ? `${u.premiumRequests} premium requests` : undefined}>{live || pendingReport ? '…' : fmtCost(u, unit)}</div>
         </div>
       </div>
       {!compact && (

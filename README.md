@@ -73,9 +73,30 @@ cases:
     rubric: PASS only if ...
 ```
 
+## Using GitHub Copilot CLI as the agent
+
+Pick **GitHub Copilot CLI** as the coding agent when you create an experiment. Each experiment uses one agent for every arm. To compare Claude Code with Copilot, create two experiments on the same repository.
+
+1. **Install:** on the Overview page, click **Install / update** next to GitHub Copilot CLI. It installs `@github/copilot` into `data/tools/copilot`, not globally. AgentBench also finds a global install on PATH, or a path you set in `COPILOT_CLI_PATH`.
+2. **Sign in:** click **Sign in**. A terminal window runs `copilot login`, which signs you in through the browser with a GitHub account that has Copilot. Instead, you can set `COPILOT_GITHUB_TOKEN` (a fine-grained token with the "Copilot Requests" permission) before you start AgentBench.
+3. **Model:** choose a fixed Copilot model id, for example `claude-sonnet-4.6`, so every arm uses the same model. Run `copilot` and then `/model` to see the ids. `auto` lets Copilot choose, which can route arms to different models.
+
+How the arms are wired for Copilot:
+
+| Arm | What changes |
+|---|---|
+| Rosetta | Loads Rosetta's Copilot plugin (`plugins/rosetta-copilot`) with `--plugin-dir`. Its session-start hooks inject the Rosetta bootstrap, and `/init-workspace-flow` and `/coding-flow` resolve to the plugin's workflows. |
+| Graphify | Runs `graphify copilot install --project`. Graphify writes the skill to `.copilot/skills/`, which Copilot CLI does not read in a project, so AgentBench moves it to `.github/skills/graphify/`. |
+
+How it runs: `copilot -p <prompt> --output-format json --yolo --no-ask-user --usage-output-file <file>`, with `--session-id` for a new session and `--resume` when you answer a question. Copilot has no `--append-system-prompt`, so the harness rules are added to the end of the first prompt of each session. Read-only helpers (spec, tests, judge) run with `--deny-tool=write --deny-tool=shell`.
+
+**Usage numbers:** the token boxes come from `--usage-output-file`. That report covers every model in the session, subagents included, and AgentBench splits it into the same four boxes (input, output, cache write, cache read). Copilot meters **AI credits** (or premium requests on legacy billing), not dollars, so cost columns show `AIC` (or `PR`) in Copilot experiments. Copilot reports usage only when a session ends, so there are no live counters while it runs. There is no per-session budget cap.
+
+**Global installs:** personal Copilot skills (`~/.copilot/skills`, `~/.agents/skills`), `~/.copilot/copilot-instructions.md` and installed Copilot plugins load in every arm. The Toolchain panel warns if any of them mention Graphify or Rosetta.
+
 ## Adding another coding agent
 
-Agents are adapters. Implement `{ id, name, supportsPlugins, detect(), run(opts) }` the way [server/agents/claudeCode.js](server/agents/claudeCode.js) does, and register it in [server/agents/index.js](server/agents/index.js). Codex, Cursor and Gemini CLI already appear in the UI as planned adapters.
+Agents are adapters. Implement `{ id, name, rosettaPlugin, graphifyPlatform, costUnit, models, detect(), run(opts) }` the way [server/agents/claudeCode.js](server/agents/claudeCode.js) and [server/agents/copilot.js](server/agents/copilot.js) do, and register it in [server/agents/index.js](server/agents/index.js). Codex, Cursor and Gemini CLI already appear in the UI as planned adapters.
 
 ## Notes
 

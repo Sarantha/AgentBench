@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { HOME } from './store.js';
 import { IS_WIN, runCmd, which } from './proc.js';
+import { spawn } from 'node:child_process';
 import { adapters } from './agents/index.js';
+import { COPILOT_DIR, findCopilot } from './agents/copilot.js';
 
 export const TOOLS_DIR = path.join(HOME, 'tools');
 export const ROSETTA_DIR = path.join(TOOLS_DIR, 'rosetta');
@@ -119,7 +121,46 @@ function contaminationWarnings() {
   if (fs.existsSync(installed) && /"rosetta(-light)?@/i.test(fs.readFileSync(installed, 'utf8'))) {
     w.push('The Rosetta plugin is installed in Claude Code (claude plugin list). If it is enabled for user scope it loads in every arm; uninstall it — AgentBench loads Rosetta only in its arms via --plugin-dir.');
   }
+
+  // GitHub Copilot CLI: personal skills, plugins and instructions load in every arm too.
+  const copilotHome = process.env.COPILOT_HOME || path.join(os.homedir(), '.copilot');
+  for (const dir of [path.join(copilotHome, 'skills', 'graphify'), path.join(os.homedir(), '.agents', 'skills', 'graphify')]) {
+    if (fs.existsSync(dir)) {
+      w.push(`Graphify skill is installed for all Copilot sessions (${dir}). Copilot loads it in the Baseline and Rosetta arms too. Remove it; AgentBench installs Graphify per arm.`);
+    }
+  }
+  const copilotMd = path.join(copilotHome, 'copilot-instructions.md');
+  if (fs.existsSync(copilotMd) && /graphify|rosetta/i.test(fs.readFileSync(copilotMd, 'utf8'))) {
+    w.push(`${copilotMd} mentions Graphify or Rosetta. Copilot loads that file in every arm, which skews the comparison.`);
+  }
+  for (const sub of ['installed-plugins', 'plugins']) {
+    const d = path.join(copilotHome, sub);
+    let names = [];
+    try { names = fs.readdirSync(d, { recursive: true }).map(String); } catch {}
+    if (names.some((n) => /(^|[\\/])rosetta[^\\/]*$/i.test(n))) {
+      w.push(`The Rosetta plugin is installed in Copilot CLI (${d}). It loads in every arm; uninstall it with \`copilot plugin uninstall rosetta\`. AgentBench loads Rosetta only in its arms with --plugin-dir.`);
+      break;
+    }
+  }
   return w;
+}
+
+/** Opens a visible terminal running `copilot login`, which signs in through the browser. */
+async function copilotLogin() {
+  const c = await findCopilot();
+  if (!c) return { code: 1, stdout: '', stderr: 'Install GitHub Copilot CLI first.' };
+  const argv = [...c.pre, 'login'];
+  if (IS_WIN) {
+    const line = `start "GitHub Copilot sign-in" ${[c.cmd, ...argv].map((x) => `"${x}"`).join(' ')}`;
+    const child = spawn('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { detached: true, stdio: 'ignore', windowsHide: false, windowsVerbatimArguments: true });
+    child.unref();
+  } else if (process.platform === 'darwin') {
+    const cmdline = [c.cmd, ...argv].map((x) => `'${x.replace(/'/g, `'\\''`)}'`).join(' ');
+    spawn('osascript', ['-e', `tell application "Terminal" to do script "${cmdline.replace(/"/g, '\\"')}"`], { detached: true, stdio: 'ignore' }).unref();
+  } else {
+    return { code: 1, stdout: '', stderr: `Run this in a terminal to sign in:\n${[c.cmd, ...argv].join(' ')}` };
+  }
+  return { code: 0, stdout: 'A terminal window opened with `copilot login`. Finish signing in through the browser, then click Re-check.', stderr: '' };
 }
 
 export async function install(tool, onLine) {
@@ -140,5 +181,11 @@ export async function install(tool, onLine) {
     if (!uv) return { code: 1, stdout: '', stderr: 'uv is not installed. Install uv first.' };
     return runCmd(uv, ['tool', 'install', '--upgrade', 'graphifyy'], { onLine, timeoutMs: 600_000 });
   }
+  if (tool === 'copilot') {
+    // Installed into AgentBench's own folder, not globally, so it never changes the user's PATH.
+    fs.mkdirSync(COPILOT_DIR, { recursive: true });
+    return runCmd(IS_WIN ? 'npm.cmd' : 'npm', ['install', '--prefix', COPILOT_DIR, '--no-audit', '--no-fund', '@github/copilot@latest'], { onLine, shell: IS_WIN, timeoutMs: 3_600_000 });
+  }
+  if (tool === 'copilot-login') return copilotLogin();
   return { code: 1, stdout: '', stderr: `Unknown tool ${tool}` };
 }
