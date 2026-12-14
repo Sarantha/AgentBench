@@ -1,0 +1,149 @@
+import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Check, FolderOpen, Info, Rocket } from 'lucide-react';
+import { api, useMeta } from '../api';
+import { FolderPicker, useAction } from '../components';
+import { ARM_BLURB, ARM_LABEL } from '../lib';
+import { ARM_KEYS, type ArmKey, type Experiment } from '../types';
+
+const MODELS = [
+  { id: 'sonnet', label: 'Sonnet' },
+  { id: 'opus', label: 'Opus' },
+  { id: 'haiku', label: 'Haiku' },
+];
+
+export function NewExperimentPage() {
+  const meta = useMeta();
+  const nav = useNavigate();
+  const [busy, run] = useAction();
+  const [picker, setPicker] = useState(false);
+  const [sourcePath, setSourcePath] = useState('');
+  const [name, setName] = useState('');
+  const [arms, setArms] = useState<ArmKey[]>([...ARM_KEYS]);
+  const [agent, setAgent] = useState('claude-code');
+  const [model, setModel] = useState('sonnet');
+  const [customModel, setCustomModel] = useState('');
+  const [gMode, setGMode] = useState<'agent' | 'cli'>('agent');
+  const [setupCommand, setSetupCommand] = useState('');
+  const [parallel, setParallel] = useState(true);
+  const [budget, setBudget] = useState('');
+
+  useEffect(() => {
+    if (sourcePath && !name) setName(sourcePath.split(/[\\/]/).filter(Boolean).pop() || '');
+  }, [sourcePath]);
+
+  const toggle = (a: ArmKey) => setArms((s) => (s.includes(a) ? s.filter((x) => x !== a) : [...s, a]));
+  const usesGraphify = arms.includes('graphify') || arms.includes('both');
+
+  const submit = () => run(async () => {
+    const exp = await api<Experiment>('POST', '/api/experiments', {
+      name, sourcePath, arms, agent, model: customModel.trim() || model,
+      graphifyInitMode: gMode, setupCommand, parallel, maxBudgetUsd: budget ? Number(budget) : null,
+    });
+    nav(`/e/${exp.id}`);
+  });
+
+  return (
+    <div className="page" style={{ maxWidth: 980 }}>
+      <div className="page-head">
+        <div>
+          <h1>New experiment</h1>
+          <p className="sub">An experiment is one repository benchmarked across several arms. Each arm gets its own isolated git clone, so tools never leak between arms.</p>
+        </div>
+      </div>
+
+      <div className="stack">
+        <section className="card card-pad stack" aria-labelledby="s1">
+          <h2 id="s1">1 · Repository</h2>
+          <div className="field">
+            <label htmlFor="repo">Cloned repository folder</label>
+            <div className="row">
+              <input id="repo" className="input code" style={{ flex: 1 }} value={sourcePath} onChange={(e) => setSourcePath(e.target.value)} placeholder="C:\path\to\your\repo" />
+              <button className="btn" onClick={() => setPicker(true)}><FolderOpen size={16} /> Browse…</button>
+            </div>
+            <span className="help">The original folder is never modified. Uncommitted changes are carried over into each arm, and the clone's origin remote is removed so agents cannot push.</span>
+          </div>
+          <div className="field">
+            <label htmlFor="name">Experiment name</label>
+            <input id="name" className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. checkout-service · Sonnet" />
+          </div>
+        </section>
+
+        <section className="card card-pad stack" aria-labelledby="s2">
+          <h2 id="s2">2 · Arms</h2>
+          <div className="armpick">
+            {ARM_KEYS.map((a) => (
+              <button key={a} type="button" className="armopt" aria-pressed={arms.includes(a)} onClick={() => toggle(a)} style={{ ['--arm-color' as any]: `var(--arm-${a})` }}>
+                <span className="check" aria-hidden>{arms.includes(a) && <Check size={14} strokeWidth={3} />}</span>
+                <span className="arm-chip"><span className="arm-dot" style={{ background: `var(--arm-${a})` }} />{ARM_LABEL[a]}</span>
+                <span className="small muted" style={{ paddingRight: 24 }}>{ARM_BLURB[a]}</span>
+              </button>
+            ))}
+          </div>
+          {!arms.includes('baseline') && (
+            <div className="callout info small"><Info size={16} aria-hidden />Without the Baseline arm you can compare Rosetta and Graphify with each other, but you cannot see whether either one beats a plain agent.</div>
+          )}
+        </section>
+
+        <section className="card card-pad stack" aria-labelledby="s3">
+          <h2 id="s3">3 · Agent and execution</h2>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="agent">Coding agent</label>
+              <select id="agent" className="select" value={agent} onChange={(e) => setAgent(e.target.value)}>
+                {meta?.agents.map((a) => <option key={a.id} value={a.id} disabled={!a.available}>{a.name}{a.available ? '' : ' (planned)'}</option>)}
+              </select>
+              <span className="help">Adapters are pluggable. See server/agents/index.js.</span>
+            </div>
+            <div className="field">
+              <span className="label" id="model-l">Model</span>
+              <div className="row">
+                <div className="seg" role="group" aria-labelledby="model-l">
+                  {MODELS.map((m) => <button key={m.id} type="button" aria-pressed={!customModel && model === m.id} onClick={() => { setModel(m.id); setCustomModel(''); }}>{m.label}</button>)}
+                </div>
+                <input className="input code" style={{ flex: 1, minWidth: 140 }} value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="or model id" aria-label="Custom model id" />
+              </div>
+              <span className="help">Every arm uses the same model. Rosetta recommends a Sonnet-class model.</span>
+            </div>
+            {usesGraphify && (
+              <div className="field">
+                <span className="label" id="g-l">Graphify initialization</span>
+                <div className="seg" role="group" aria-labelledby="g-l">
+                  <button type="button" aria-pressed={gMode === 'agent'} onClick={() => setGMode('agent')}>Agent skill (/graphify .)</button>
+                  <button type="button" aria-pressed={gMode === 'cli'} onClick={() => setGMode('cli')}>CLI, code only</button>
+                </div>
+                <span className="help">{gMode === 'agent' ? 'The agent runs the Graphify skill. Tokens are measured the same way as Rosetta init.' : 'Local AST extraction with no LLM calls. Init tokens are 0, plus any cost Graphify reports in cost.json.'}</span>
+              </div>
+            )}
+            <div className="field">
+              <span className="label" id="p-l">Run arms</span>
+              <div className="seg" role="group" aria-labelledby="p-l">
+                <button type="button" aria-pressed={parallel} onClick={() => setParallel(true)}>In parallel</button>
+                <button type="button" aria-pressed={!parallel} onClick={() => setParallel(false)}>One at a time</button>
+              </div>
+              <span className="help">Parallel is faster. One at a time avoids rate-limit interference between arms.</span>
+            </div>
+            <div className="field">
+              <label htmlFor="setup">Setup command (optional)</label>
+              <input id="setup" className="input code" value={setupCommand} onChange={(e) => setSetupCommand(e.target.value)} placeholder="npm ci" />
+              <span className="help">Runs once in every workspace after cloning, for example to install dependencies for the tests.</span>
+            </div>
+            <div className="field">
+              <label htmlFor="budget">Budget cap per agent session, USD (optional)</label>
+              <input id="budget" className="input code" type="number" min="0" step="0.5" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" />
+              <span className="help">Passed to the agent as --max-budget-usd.</span>
+            </div>
+          </div>
+        </section>
+
+        <div className="row" style={{ justifyContent: 'flex-end' }}>
+          <button className="btn primary" disabled={busy || !sourcePath.trim() || arms.length === 0} onClick={submit}>
+            <Rocket size={16} /> Create and prepare workspaces
+          </button>
+        </div>
+      </div>
+
+      {picker && <FolderPicker initial={sourcePath} onClose={() => setPicker(false)} onPick={(p) => { setSourcePath(p); setPicker(false); }} />}
+    </div>
+  );
+}

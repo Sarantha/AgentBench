@@ -1,0 +1,31 @@
+{
+  "name": "agentbench",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Measure the effectiveness of Rosetta and Graphify for AI coding agents: token consumption and implementation accuracy, side by side.",
+  "type": "module",
+  "scripts": {
+    "dev": "node server/index.js --dev",
+    "build": "vite build",
+    "start": "vite build && node server/index.js",
+    "serve": "node server/index.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.28.0",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.28.1"
+  }
+}

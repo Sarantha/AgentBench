@@ -1,0 +1,124 @@
+import { useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { AlertTriangle, Download, FlaskConical, Plus, RefreshCw, Wrench } from 'lucide-react';
+import { api, useExperiments } from '../api';
+import { ArmChip, Empty, StatusPill, useAction } from '../components';
+import { armSummary, fmtTime, fmtTokens, fmtUsd, tokensOf, addTotals, fmtPct, zeroTotals } from '../lib';
+
+interface Prereqs {
+  [k: string]: any;
+  warnings: string[];
+}
+
+const TOOLS: { key: string; name: string; what: string; install?: string; installLabel?: string }[] = [
+  { key: 'claude-code', name: 'Claude Code', what: 'Coding agent (headless, stream-json token reporting)' },
+  { key: 'git', name: 'Git', what: 'Workspace isolation and diffs' },
+  { key: 'rosetta', name: 'Rosetta plugin', what: 'Cloned into AgentBench and loaded per arm with --plugin-dir', install: 'rosetta', installLabel: 'Clone / update' },
+  { key: 'uv', name: 'uv', what: 'Python tool installer used for Graphify', install: 'uv', installLabel: 'Install' },
+  { key: 'graphify', name: 'Graphify CLI', what: 'graphifyy package; installed into arms with --project', install: 'graphify', installLabel: 'Install / upgrade' },
+];
+
+export function PrereqPanel() {
+  const [p, setP] = useState<Prereqs | null>(null);
+  const [busy, run] = useAction();
+  const [output, setOutput] = useState('');
+  const refresh = () => api<Prereqs>('GET', '/api/prereqs').then(setP);
+  useEffect(() => { refresh(); }, []);
+  const install = (tool: string) => run(async () => {
+    setOutput(`Installing ${tool}…`);
+    const r = await api<{ ok: boolean; output: string }>('POST', '/api/prereqs/install', { tool });
+    setOutput(r.output || (r.ok ? 'Done.' : 'Failed.'));
+    await refresh();
+    if (!r.ok) throw new Error(`Installing ${tool} failed. See output.`);
+  }, `${tool} ready`);
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h2 className="row" style={{ gap: 8 }}><Wrench size={16} aria-hidden /> Toolchain</h2>
+        <button className="btn sm ghost" onClick={() => refresh()} aria-label="Re-check toolchain"><RefreshCw size={14} /> Re-check</button>
+      </div>
+      <div className="table-wrap">
+        <table className="data">
+          <tbody>
+            {TOOLS.map((t) => {
+              const s = p?.[t.key];
+              return (
+                <tr key={t.key}>
+                  <td style={{ width: 170, fontWeight: 600 }}>{t.name}</td>
+                  <td style={{ width: 120 }}>{!p ? <StatusPill status="queued" /> : s?.ok ? <span className="pill ok">Ready</span> : <span className="pill fail">Missing</span>}</td>
+                  <td className="small muted">{s?.ok ? <span className="mono">{s.version || s.path}</span> : t.what}</td>
+                  <td style={{ textAlign: 'right' }}>
+                    {t.install && (
+                      <button className="btn sm" disabled={busy} onClick={() => install(t.install!)}><Download size={13} /> {t.installLabel}</button>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      {(p?.warnings?.length || output) ? (
+        <div className="card-pad stack" style={{ gap: 8, borderTop: '1px solid var(--line)' }}>
+          {p?.warnings.map((w) => (
+            <div key={w} className="callout warn small"><AlertTriangle size={16} color="var(--warn)" aria-hidden />{w}</div>
+          ))}
+          {output && <pre className="log" style={{ maxHeight: 180, padding: 10, margin: 0, whiteSpace: 'pre-wrap' }}>{output}</pre>}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function HomePage() {
+  const { experiments, loaded } = useExperiments();
+  const nav = useNavigate();
+  return (
+    <div className="page">
+      <div className="page-head">
+        <div>
+          <h1>Experiments</h1>
+          <p className="sub">Compare a plain coding agent against Rosetta, Graphify and both. Same repository, same features, same hidden tests.</p>
+        </div>
+        <Link to="/new" className="btn primary"><Plus size={16} /> New experiment</Link>
+      </div>
+      <div className="stack">
+        <div className="card">
+          {loaded && experiments.length === 0 ? (
+            <Empty icon={<FlaskConical size={36} />} title="No experiments yet">
+              <p className="small">Pick a cloned repository, choose arms, and AgentBench creates an isolated workspace for each.</p>
+              <Link to="/new" className="btn primary"><Plus size={16} /> New experiment</Link>
+            </Empty>
+          ) : (
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr><th>Experiment</th><th>Arms</th><th className="num">Features</th><th className="num">Tokens</th><th className="num">Cost</th><th className="num">Best accuracy</th><th>Created</th></tr>
+                </thead>
+                <tbody>
+                  {experiments.map((e) => {
+                    const sums = e.arms.map((a) => armSummary(e, a));
+                    const all = sums.length ? sums.reduce((acc, s) => addTotals(acc, addTotals(s.init, s.impl)), zeroTotals()) : null;
+                    const best = sums.filter((s) => s.accuracy !== null).sort((a, b) => (b.accuracy! - a.accuracy!))[0];
+                    return (
+                      <tr key={e.id} className="click" onClick={() => nav(`/e/${e.id}`)}>
+                        <td><div style={{ fontWeight: 600 }}>{e.name}</div><div className="small muted mono">{e.sourcePath}</div></td>
+                        <td><div className="row" style={{ gap: 12 }}>{e.arms.map((a) => <ArmChip key={a} arm={a} short />)}</div></td>
+                        <td className="num">{e.features.length}</td>
+                        <td className="num">{all ? fmtTokens(tokensOf(all)) : '—'}</td>
+                        <td className="num">{all ? fmtUsd(all.costUsd) : '—'}</td>
+                        <td className="num">{best ? <span className="row" style={{ justifyContent: 'flex-end', gap: 8 }}><ArmChip arm={best.arm} short /> {fmtPct(best.accuracy)}</span> : '—'}</td>
+                        <td className="small muted">{fmtTime(e.createdAt)}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+        <PrereqPanel />
+      </div>
+    </div>
+  );
+}
