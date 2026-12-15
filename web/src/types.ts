@@ -63,10 +63,14 @@ export interface Experiment {
   id: string; name: string; sourcePath: string; createdAt: string;
   agent: string; model: string; graphifyInitMode: 'agent' | 'cli'; setupCommand: string;
   maxBudgetUsd: number | null; parallel: boolean; arms: ArmKey[];
+  /** USD per 1M tokens, for agents that report no price (Gemini CLI). */
+  prices?: Prices | null;
   prompts: Record<string, string>;
   armState: Partial<Record<ArmKey, ArmState>>;
   tasks: Record<string, Task>; features: Feature[]; prepareTaskId?: string;
 }
+
+export interface Prices { input: number | null; cachedInput: number | null; output: number | null }
 
 export interface LogEntry {
   ts: number;
@@ -78,7 +82,8 @@ export interface Meta {
   arms: Record<ArmKey, { key: ArmKey; label: string; rosetta: boolean; graphify: boolean }>;
   agents: {
     id: string; name: string; available: boolean;
-    costUnit?: 'usd' | 'credits'; models?: string[]; defaultModel?: string; modelHint?: string;
+    costUnit?: 'usd' | 'credits'; userPriced?: boolean; liveUsage?: boolean;
+    models?: string[]; defaultModel?: string; modelHint?: string;
   }[];
   formats: { spec: string; tests: string };
   defaultPrompts: Record<string, string>;

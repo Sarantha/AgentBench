@@ -19,25 +19,33 @@ export const zeroTotals = (): Totals => ({ input: 0, output: 0, cacheRead: 0, ca
 // ---------- cost units ----------
 // Claude Code reports dollars. GitHub Copilot reports AI credits (or premium requests on
 // legacy billing). One experiment uses one agent, so every arm shares a unit.
-export type CostUnit = 'usd' | 'credits';
+// Gemini CLI reports no price: dollars are estimated from prices entered for the experiment,
+// and the unit is 'none' (cost shown as —) until prices are set.
+export type CostUnit = 'usd' | 'credits' | 'none';
 export const CostUnitContext = createContext<CostUnit>('usd');
 export const useCostUnit = () => useContext(CostUnitContext);
-export function costUnitFor(exp: Pick<Experiment, 'agent'> | undefined, meta: Meta | null | undefined): CostUnit {
+/** False for agents that report usage only when a session ends (no live counters). */
+export const LiveUsageContext = createContext<boolean>(true);
+export const useLiveUsage = () => useContext(LiveUsageContext);
+export function costUnitFor(exp: Pick<Experiment, 'agent' | 'prices'> | undefined, meta: Meta | null | undefined): CostUnit {
   if (!exp) return 'usd';
-  return meta?.agents.find((a) => a.id === exp.agent)?.costUnit || (exp.agent === 'github-copilot' ? 'credits' : 'usd');
+  const info = meta?.agents.find((a) => a.id === exp.agent);
+  if (info?.userPriced || exp.agent === 'gemini') return exp.prices ? 'usd' : 'none';
+  return info?.costUnit || (exp.agent === 'github-copilot' ? 'credits' : 'usd');
 }
 /** The number to compare arms by: dollars, AI credits, or premium requests when no credits were reported. */
-export const costValue = (t: Totals, unit: CostUnit) => (unit === 'credits' ? (t.credits || t.premiumRequests || 0) : t.costUsd);
+export const costValue = (t: Totals, unit: CostUnit) => (unit === 'credits' ? (t.credits || t.premiumRequests || 0) : unit === 'none' ? 0 : t.costUsd);
 const fmtCredits = (n: number) => `${n >= 1000 ? fmtInt(Math.round(n)) : n >= 10 ? n.toFixed(1) : n.toFixed(2)} AIC`;
 export function fmtCost(t: Totals, unit: CostUnit): string {
   if (unit === 'usd') return fmtUsd(t.costUsd);
+  if (unit === 'none') return '—';
   if (t.credits) return fmtCredits(t.credits);
   if (t.premiumRequests) return `${+t.premiumRequests.toFixed(2)} PR`;
   return fmtCredits(0);
 }
 /** Formats a bare number in the unit (for derived values such as cost per passed case). */
-export const fmtCostNumber = (n: number, unit: CostUnit) => (unit === 'usd' ? fmtUsd(n) : fmtCredits(n));
-export const costLabel = (unit: CostUnit) => (unit === 'usd' ? 'Cost' : 'AI credits');
+export const fmtCostNumber = (n: number, unit: CostUnit) => (unit === 'usd' ? fmtUsd(n) : unit === 'none' ? '—' : fmtCredits(n));
+export const costLabel = (unit: CostUnit) => (unit === 'credits' ? 'AI credits' : 'Cost');
 export const tokensOf = (u: Usage) => u.input + u.output + u.cacheRead + u.cacheWrite;
 
 /** Task totals including the in-flight segment's live counters. */

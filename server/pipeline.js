@@ -4,12 +4,13 @@
 //   fn    – an internal harness function (commit, diff, parse, evaluate, …)
 // Tasks persist in experiment.json, stream logs over SSE and survive restarts as "interrupted".
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { get, update, touch, newId, expDir, logFile, create } from './store.js';
 import { emit } from './events.js';
 import { getAdapter } from './agents/index.js';
 import { runCmd } from './proc.js';
-import { ROSETTA_DIR, graphifyExe, ensureGraphifyShims, withPathPrepended } from './prereqs.js';
+import { ROSETTA_DIR, graphifyCommand, graphifyExe, ensureGraphifyShims, withPathPrepended } from './prereqs.js';
 import { createArmWorkspace, commitAll, diffStats, diffText, headSha, resetWorkingTree, git } from './workspace.js';
 import {
   DEFAULT_PROMPTS, HARNESS_SYSTEM_PROMPT, GATE_START, extractBlock, render,
@@ -31,6 +32,19 @@ export const armPath = (expId, arm) => path.join(expDir(expId), 'arms', arm || R
 const zeroTotals = () => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, credits: 0, premiumRequests: 0, durationMs: 0, turns: 0, segments: 0 });
 
 /** Rosetta ships one plugin build per agent; each adapter names the folder it loads. */
+/** USD per 1M tokens, entered by the user for agents that report no price (Gemini CLI). */
+export function cleanPrices(p) {
+  if (!p) return null;
+  const n = (v) => (v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) || Number(v) < 0 ? null : Number(v));
+  const out = { input: n(p.input), cachedInput: n(p.cachedInput), output: n(p.output) };
+  return out.input === null && out.output === null ? null : out;
+}
+export function priceUsage(u, prices) {
+  if (!prices || !u) return 0;
+  const pin = prices.input || 0;
+  const pcached = prices.cachedInput ?? pin;
+  return ((u.input + (u.cacheWrite || 0)) * pin + u.cacheRead * pcached + u.output * (prices.output || 0)) / 1e6;
+}
 const rosettaPluginDir = (adapter) => path.join(ROSETTA_DIR, 'plugins', adapter.rosettaPlugin || 'rosetta-claude');
 
 const controllers = new Map(); // taskId -> AbortController
@@ -217,6 +231,7 @@ async function runAgentStep(expId, taskId, step, prompt, resume) {
     },
   });
 
+  if (adapter.userPriced) res.costUsd = priceUsage(res.usage, get(expId).prices);
   update(expId, (e) => {
     const t = e.tasks[taskId];
     const seg = t.segments.find((s) => s.id === segId);
@@ -349,6 +364,53 @@ const FNS = {
     fs.cpSync(from, to, { recursive: true });
     fs.rmSync(path.join(cwd, '.copilot'), { recursive: true, force: true });
     log('Graphify skill is now at .github/skills/graphify/SKILL.md.');
+  },
+
+  /**
+   * Gemini CLI: `graphify gemini install` writes GEMINI.md and a BeforeTool hook into the
+   * workspace, but puts the skill in the user's global ~/.gemini/skills. It runs here with a
+   * temporary home, and the skill is moved to the workspace's .gemini/skills. The hook is
+   * rewritten to run Graphify through Python (the uv launcher may be blocked by App Control),
+   * and a /graphify project command is added because Gemini skills are not slash commands.
+   */
+  async graphifyGemini({ cwd, log }) {
+    const g = await graphifyCommand();
+    if (!g) throw new Error('Graphify is not installed. Install it on the Overview page.');
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agentbench-gfx-home-'));
+    try {
+      const env = { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome };
+      const r = await runCmd(g.prefix[0], [...g.prefix.slice(1), 'gemini', 'install'], { cwd, env, timeoutMs: 300_000 });
+      const out = [r.stdout, r.stderr].join('\n').trim();
+      if (out) log(out);
+      if (r.code !== 0) throw new Error(`graphify gemini install exited with ${r.code}`);
+      const from = path.join(tmpHome, '.gemini', 'skills', 'graphify');
+      if (!fs.existsSync(path.join(from, 'SKILL.md'))) throw new Error('Graphify did not write its Gemini skill (SKILL.md).');
+      const to = path.join(cwd, '.gemini', 'skills', 'graphify');
+      fs.rmSync(to, { recursive: true, force: true });
+      fs.mkdirSync(path.dirname(to), { recursive: true });
+      fs.cpSync(from, to, { recursive: true });
+      log('Graphify skill is at .gemini/skills/graphify/SKILL.md (project scope).');
+    } finally {
+      fs.rmSync(tmpHome, { recursive: true, force: true });
+    }
+    const settingsFile = path.join(cwd, '.gemini', 'settings.json');
+    if (fs.existsSync(settingsFile)) {
+      const exe = await graphifyExe();
+      const st = JSON.parse(fs.readFileSync(settingsFile, 'utf8'));
+      for (const group of st.hooks?.BeforeTool || []) {
+        for (const h of group.hooks || []) {
+          if (typeof h.command === 'string' && /hook-guard/.test(h.command)) h.command = `${exe} hook-guard gemini`;
+        }
+      }
+      fs.writeFileSync(settingsFile, JSON.stringify(st, null, 2));
+      log(`BeforeTool hook runs: ${exe} hook-guard gemini`);
+    }
+    const cmdDir = path.join(cwd, '.gemini', 'commands');
+    fs.mkdirSync(cmdDir, { recursive: true });
+    fs.writeFileSync(path.join(cmdDir, 'graphify.toml'),
+      'description = "Graphify: build or query the knowledge graph of this codebase"\n' +
+      `prompt = ${JSON.stringify('Activate the `graphify` skill (.gemini/skills/graphify/SKILL.md) and follow it exactly with these arguments: {{args}}')}\n`);
+    log('Added the /graphify command (.gemini/commands/graphify.toml).');
   },
 
   async graphifyCost({ expId, taskId, cwd, log }) {
@@ -496,6 +558,7 @@ export function createExperiment(input) {
     graphifyInitMode: input.graphifyInitMode === 'cli' ? 'cli' : 'agent',
     setupCommand: (input.setupCommand || '').trim(),
     maxBudgetUsd: Number(input.maxBudgetUsd) || null,
+    prices: adapter.userPriced ? cleanPrices(input.prices) : null,
     parallel: input.parallel !== false,
     arms: Object.keys(ARMS).filter((a) => arms.includes(a)),
     prompts: { ...DEFAULT_PROMPTS, ...(input.prompts || {}) },
@@ -526,7 +589,9 @@ function initSteps(exp, arm) {
   const steps = [];
   if (a.graphify) {
     const platform = getAdapter(exp.agent).graphifyPlatform || 'claude';
-    if (platform === 'copilot') {
+    if (platform === 'gemini') {
+      steps.push({ id: 'gfx-install', type: 'fn', fn: 'graphifyGemini', label: 'Install Graphify for Gemini CLI into this workspace (GEMINI.md, hook, project skill)' });
+    } else if (platform === 'copilot') {
       // Graphify's Copilot install writes .copilot/skills/, which Copilot CLI does not read as a
       // project skill folder; the next step moves it to .github/skills/, which it does read.
       steps.push({ id: 'gfx-install', type: 'cmd', label: 'Install Graphify skill for Copilot into this workspace (--project)', command: '{{graphify}} copilot install --project' });
@@ -699,5 +764,22 @@ export function updateSettings(expId, patch) {
     if ('maxBudgetUsd' in patch) e.maxBudgetUsd = Number(patch.maxBudgetUsd) || null;
     if ('parallel' in patch) e.parallel = !!patch.parallel;
     if (patch.name) e.name = String(patch.name).slice(0, 120);
+    if ('prices' in patch && getAdapter(e.agent).userPriced) {
+      e.prices = cleanPrices(patch.prices);
+      repriceAll(e);
+    }
   });
+}
+
+/** Recomputes estimated dollars for every agent session after the experiment's prices change. */
+function repriceAll(e) {
+  for (const t of Object.values(e.tasks || {})) {
+    for (const seg of t.segments || []) {
+      if (!seg.usage) continue;
+      const next = priceUsage(seg.usage, e.prices);
+      t.totals.costUsd += next - (seg.costUsd || 0);
+      seg.costUsd = next;
+    }
+    if (Math.abs(t.totals.costUsd) < 1e-12) t.totals.costUsd = 0;
+  }
 }

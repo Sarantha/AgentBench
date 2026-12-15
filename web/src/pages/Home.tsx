@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertTriangle, Download, FlaskConical, LogIn, Plus, RefreshCw, Wrench } from 'lucide-react';
+import { AlertTriangle, Download, FlaskConical, KeyRound, LogIn, Plus, RefreshCw, Wrench } from 'lucide-react';
 import { api, useExperiments, useMeta } from '../api';
 import { ArmChip, Empty, StatusPill, useAction } from '../components';
 import { armSummary, fmtTime, fmtTokens, tokensOf, addTotals, fmtPct, zeroTotals, costUnitFor, fmtCost } from '../lib';
@@ -13,6 +13,7 @@ interface Prereqs {
 const TOOLS: { key: string; name: string; what: string; install?: string; installLabel?: string }[] = [
   { key: 'claude-code', name: 'Claude Code', what: 'Coding agent (headless, stream-json token reporting)' },
   { key: 'github-copilot', name: 'GitHub Copilot CLI', what: 'Coding agent. Installed into AgentBench’s tools folder, not globally.', install: 'copilot', installLabel: 'Install / update' },
+  { key: 'gemini', name: 'Gemini CLI', what: 'Coding agent. Uses a Gemini API key. Installed into AgentBench’s tools folder, not globally.', install: 'gemini', installLabel: 'Install / update' },
   { key: 'git', name: 'Git', what: 'Workspace isolation and diffs' },
   { key: 'rosetta', name: 'Rosetta plugin', what: 'Cloned into AgentBench and loaded per arm with --plugin-dir', install: 'rosetta', installLabel: 'Clone / update' },
   { key: 'uv', name: 'uv', what: 'Python tool installer used for Graphify', install: 'uv', installLabel: 'Install' },
@@ -43,20 +44,23 @@ export function PrereqPanel() {
           <tbody>
             {TOOLS.map((t) => {
               const s = p?.[t.key];
-              const optional = t.key === 'github-copilot';
+              const optional = t.key === 'github-copilot' || t.key === 'gemini';
               const signedOut = s?.ok && s.loggedIn === false;
+              const noKey = s?.ok && s.keySet === false;
               return (
                 <tr key={t.key}>
                   <td style={{ width: 170, fontWeight: 600 }}>{t.name}</td>
                   <td style={{ width: 130 }}>
                     {!p ? <StatusPill status="queued" />
                       : signedOut ? <span className="pill warn">Not signed in</span>
+                      : noKey ? <span className="pill warn">No API key</span>
                       : s?.ok ? <span className="pill ok">Ready</span>
                       : optional ? <span className="pill idle">Optional</span>
                       : <span className="pill fail">Missing</span>}
                   </td>
                   <td className="small muted">
-                    {s?.ok ? <span className="mono">{s.version || s.path}{s.tokenEnv ? ` · signed in via ${s.tokenEnv}` : ''}</span> : (s?.error || t.what)}
+                    {s?.ok ? <span className="mono">{s.version || s.path}{s.tokenEnv ? ` · signed in via ${s.tokenEnv}` : ''}{s.keySource && s.keySource !== 'settings' ? ` · API key from ${s.keySource}` : ''}</span> : (s?.error || t.what)}
+                    {t.key === 'gemini' && s?.ok && (!s.keySource || s.keySource === 'settings') && <GeminiKey onSaved={refresh} />}
                     {signedOut && <div>Sign in once with your GitHub account that has Copilot, or set COPILOT_GITHUB_TOKEN before starting AgentBench.</div>}
                   </td>
                   <td style={{ textAlign: 'right' }}>
@@ -82,6 +86,37 @@ export function PrereqPanel() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Saves the Gemini API key to data/settings.json on this machine. The browser only ever sees it masked. */
+function GeminiKey({ onSaved }: { onSaved: () => void }) {
+  const [saved, setSaved] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [key, setKey] = useState('');
+  const [busy, run] = useAction();
+  useEffect(() => { api<{ geminiApiKey: string | null }>('GET', '/api/settings').then((r) => setSaved(r.geminiApiKey)); }, []);
+  const save = (value: string) => run(async () => {
+    const r = await api<{ geminiApiKey: string | null }>('POST', '/api/settings', { geminiApiKey: value });
+    setSaved(r.geminiApiKey); setKey(''); setEditing(false); onSaved();
+  }, value ? 'Gemini API key saved' : 'Gemini API key removed');
+  if (saved && !editing) {
+    return (
+      <div className="row" style={{ gap: 8, marginTop: 6 }}>
+        <span className="mono"><KeyRound size={12} aria-hidden /> API key {saved}</span>
+        <button className="btn sm ghost" onClick={() => setEditing(true)}>Change</button>
+        <button className="btn sm ghost" disabled={busy} onClick={() => save('')}>Remove</button>
+      </div>
+    );
+  }
+  return (
+    <form className="row" style={{ gap: 8, marginTop: 6, flexWrap: 'wrap' }} onSubmit={(e) => { e.preventDefault(); if (key.trim()) save(key.trim()); }}>
+      <input className="input code" style={{ flex: '1 1 220px', minWidth: 0 }} type="password" autoComplete="off" value={key} onChange={(e) => setKey(e.target.value)}
+        placeholder="Paste your Gemini API key" aria-label="Gemini API key" />
+      <button className="btn sm primary" type="submit" disabled={busy || !key.trim()}>Save key</button>
+      {saved && <button className="btn sm ghost" type="button" onClick={() => setEditing(false)}>Cancel</button>}
+      <span className="help" style={{ flexBasis: '100%' }}>Create one at aistudio.google.com/apikey. It is stored only on this computer, in AgentBench's data folder.</span>
+    </form>
   );
 }
 

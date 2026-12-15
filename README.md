@@ -15,6 +15,7 @@ Open the **Overview** page. Under **Toolchain**, install the tools the arms need
 | Tool | Why | Button |
 |---|---|---|
 | Claude Code | The coding agent. It uses your existing login. | (already installed) |
+| GitHub Copilot CLI / Gemini CLI | Optional coding agents (see below). | Install / update |
 | Rosetta plugin | Cloned to `data/tools/rosetta` and loaded with `--plugin-dir` **only** in the Rosetta and Both arms. | Clone / update |
 | uv + Graphify | `uv tool install graphifyy`. Installed into the Graphify and Both workspaces with `graphify install --project`. | Install |
 
@@ -94,9 +95,31 @@ How it runs: `copilot -p <prompt> --output-format json --yolo --no-ask-user --us
 
 **Global installs:** personal Copilot skills (`~/.copilot/skills`, `~/.agents/skills`), `~/.copilot/copilot-instructions.md` and installed Copilot plugins load in every arm. The Toolchain panel warns if any of them mention Graphify or Rosetta.
 
+## Using Google Gemini CLI as the agent
+
+Pick **Google Gemini CLI** as the coding agent when you create an experiment. It uses a Gemini API key from [AI Studio](https://aistudio.google.com/apikey).
+
+1. **Install:** on the Overview page, click **Install / update** next to Gemini CLI. It installs `@google/gemini-cli` into `data/tools/gemini`, not globally. AgentBench also finds a global install on PATH, or a path you set in `GEMINI_CLI_PATH`.
+2. **API key:** paste it into the Gemini CLI row and click **Save key**. It is stored only on this computer, in `data/settings.json`, and the page only shows its last 4 characters. Alternatively, set `GEMINI_API_KEY` before you start AgentBench; the environment variable wins over the saved key.
+3. **Model:** `flash` (default), `pro`, `flash-lite`, or a full model id such as `gemini-3-flash-preview`. Gemini CLI may use other models for its own subagents; the Log and the session records show every model used.
+4. **Run arms one at a time** on a free-tier key. The form selects this for you, because parallel arms hit the free tier's rate limits and throttle each other.
+5. **Token prices (optional):** Gemini CLI reports tokens but no price. Enter your model's prices per million tokens from [ai.google.dev/gemini-api/docs/pricing](https://ai.google.dev/gemini-api/docs/pricing) (on the New experiment form, or later under Settings) to see estimated dollars. Changing them re-prices every past session. Without prices, cost columns show `—`.
+
+How the arms are wired for Gemini:
+
+| Arm | What changes |
+|---|---|
+| Every arm | Runs with its own Gemini home (`GEMINI_CLI_HOME` = `data/tools/gemini-home/…`), so your own `~/.gemini` extensions, skills, `GEMINI.md` and settings never load. |
+| Rosetta | Rosetta ships no Gemini CLI plugin, so AgentBench converts its Antigravity build (`plugins/rosetta-antigravity`) into a Gemini extension. Skills and agents are copied, the always-on rules become the extension's `GEMINI.md`, and every `*-flow` workflow gets a slash command (`/coding-flow`, `/init-workspace-flow`, …). The extension is installed only in the Rosetta home, and it is rebuilt when Rosetta updates. |
+| Graphify | Runs `graphify gemini install`, which writes `GEMINI.md` and a `BeforeTool` hook into the workspace. Its skill would go to your global `~/.gemini/skills`, so AgentBench installs with a temporary home and moves the skill to the workspace's `.gemini/skills/graphify`. The hook is rewritten to run Graphify through Python (App Control), and a `/graphify` project command is added, because Gemini skills are not slash commands. |
+
+How it runs: `gemini -p "" --output-format stream-json --approval-mode yolo --skip-trust`, with the prompt on stdin, `--session-id` for a new session and `--resume` when you answer a question. Like Copilot, there is no flag to append a system prompt, so the harness rules go at the end of the first prompt. Read-only helpers (spec, tests, judge) run in a home where `write_file`, `replace` and `run_shell_command` are removed.
+
+**Usage numbers:** the token boxes come from the per-model stats in Gemini CLI's final `result` event, subagents included. Input is fresh prompt tokens, Cache read is Gemini's cached tokens, Output includes thinking tokens, and Cache write is always 0 (Gemini has no cache-write charge). Usage arrives when a session ends, so there are no live counters. There is no per-session budget cap.
+
 ## Adding another coding agent
 
-Agents are adapters. Implement `{ id, name, rosettaPlugin, graphifyPlatform, costUnit, models, detect(), run(opts) }` the way [server/agents/claudeCode.js](server/agents/claudeCode.js) and [server/agents/copilot.js](server/agents/copilot.js) do, and register it in [server/agents/index.js](server/agents/index.js). Codex, Cursor and Gemini CLI already appear in the UI as planned adapters.
+Agents are adapters. Implement `{ id, name, rosettaPlugin, graphifyPlatform, costUnit, models, detect(), run(opts) }` the way [server/agents/claudeCode.js](server/agents/claudeCode.js), [server/agents/copilot.js](server/agents/copilot.js) and [server/agents/gemini.js](server/agents/gemini.js) do, and register it in [server/agents/index.js](server/agents/index.js). Codex and Cursor already appear in the UI as planned adapters.
 
 ## Notes
 

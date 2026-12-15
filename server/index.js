@@ -7,6 +7,7 @@ import { sseHandler } from './events.js';
 import { listDir } from './fsbrowse.js';
 import { checkPrereqs, install } from './prereqs.js';
 import { describeAdapters, plannedAdapters } from './agents/index.js';
+import { readSettings, writeSettings, maskSecret } from './settings.js';
 import { parseSuite } from './testsuite.js';
 import { SPEC_FORMAT, TESTS_FORMAT, DEFAULT_PROMPTS } from './prompts.js';
 import * as P from './pipeline.js';
@@ -41,6 +42,15 @@ app.get('/api/prereqs', h(() => checkPrereqs()));
 app.post('/api/prereqs/install', h(async (req) => {
   const r = await install(req.body.tool);
   return { ok: r.code === 0, code: r.code, output: `${r.stdout}\n${r.stderr}`.trim().slice(-6000) };
+}));
+// Saved credentials are only ever returned masked.
+const publicSettings = () => { const s = readSettings(); return { geminiApiKey: maskSecret(s.geminiApiKey) }; };
+app.get('/api/settings', h(() => publicSettings()));
+app.post('/api/settings', h((req) => {
+  const patch = {};
+  if ('geminiApiKey' in req.body) patch.geminiApiKey = String(req.body.geminiApiKey || '').trim() || null;
+  writeSettings(patch);
+  return publicSettings();
 }));
 app.get('/api/fs', h((req) => listDir(req.query.path)));
 

@@ -7,6 +7,7 @@ import { IS_WIN, runCmd, which } from './proc.js';
 import { spawn } from 'node:child_process';
 import { adapters } from './agents/index.js';
 import { COPILOT_DIR, findCopilot } from './agents/copilot.js';
+import { GEMINI_DIR } from './agents/gemini.js';
 
 export const TOOLS_DIR = path.join(HOME, 'tools');
 export const ROSETTA_DIR = path.join(TOOLS_DIR, 'rosetta');
@@ -187,5 +188,9 @@ export async function install(tool, onLine) {
     return runCmd(IS_WIN ? 'npm.cmd' : 'npm', ['install', '--prefix', COPILOT_DIR, '--no-audit', '--no-fund', '@github/copilot@latest'], { onLine, shell: IS_WIN, timeoutMs: 3_600_000 });
   }
   if (tool === 'copilot-login') return copilotLogin();
+  if (tool === 'gemini') {
+    fs.mkdirSync(GEMINI_DIR, { recursive: true });
+    return runCmd(IS_WIN ? 'npm.cmd' : 'npm', ['install', '--prefix', GEMINI_DIR, '--no-audit', '--no-fund', '@google/gemini-cli@latest'], { onLine, shell: IS_WIN, timeoutMs: 3_600_000 });
+  }
   return { code: 1, stdout: '', stderr: `Unknown tool ${tool}` };
 }

@@ -4,10 +4,10 @@ import {
   BarChart3, Boxes, ChevronRight, Download, FileCode2, FlaskConical, Gauge, ListChecks, PlayCircle, Settings, Sparkles, Trash2,
 } from 'lucide-react';
 import { api, useExperiment, useMeta } from '../api';
-import { ArmChip, BarChart, Empty, Kpi, TaskCard, useAction, type BarRow } from '../components';
+import { ArmChip, BarChart, Empty, Kpi, PriceFields, TaskCard, pricesToDraft, useAction, type BarRow, type PriceDraft } from '../components';
 import {
   ARM_BLURB, ARM_LABEL, armSummary, fmtDuration, fmtInt, fmtPct, fmtTokens, harnessOverhead, isActive, tokensOf, addTotals,
-  CostUnitContext, costLabel, costUnitFor, costValue, fmtCost, fmtCostNumber, useCostUnit,
+  CostUnitContext, LiveUsageContext, costLabel, costUnitFor, costValue, fmtCost, fmtCostNumber, useCostUnit,
   type ArmSummary,
 } from '../lib';
 import type { ArmKey, Experiment } from '../types';
@@ -32,6 +32,7 @@ export function ExperimentPage() {
   const badges: Record<string, number> = { init: waiting(['init']), features: waiting(['implement', 'spec', 'tests']) };
   return (
     <CostUnitContext.Provider value={costUnitFor(exp, meta)}>
+    <LiveUsageContext.Provider value={meta?.agents.find((a) => a.id === exp.agent)?.liveUsage !== false}>
     <div className="page">
       <div className="crumbs"><Link to="/">Experiments</Link><ChevronRight size={12} aria-hidden /><span>{exp.name}</span></div>
       <div className="page-head">
@@ -55,6 +56,7 @@ export function ExperimentPage() {
       {tab === 'results' && <ResultsTab exp={exp} />}
       {tab === 'settings' && <SettingsTab exp={exp} />}
     </div>
+    </LiveUsageContext.Provider>
     </CostUnitContext.Provider>
   );
 }
@@ -130,8 +132,10 @@ function ComparisonCharts({ exp, sums }: { exp: Experiment; sums: ArmSummary[] }
       <div className="card"><div className="card-head"><h2>Initialization tokens</h2><span className="hint">Making the repo tool-ready</span></div><div className="card-pad"><BarChart ariaLabel="Initialization tokens by arm" rows={tokRows((s) => s.init)} /></div></div>
       <div className="card"><div className="card-head"><h2>Implementation tokens</h2><span className="hint">All features, latest attempt</span></div><div className="card-pad"><BarChart ariaLabel="Implementation tokens by arm" rows={tokRows((s) => s.impl)} /></div></div>
       <div className="card"><div className="card-head"><h2>Accuracy</h2><span className="hint">Weighted hidden-test score, mean across features</span></div><div className="card-pad"><BarChart ariaLabel="Accuracy by arm" rows={accRows} max={1} /></div></div>
-      <div className="card"><div className="card-head"><h2>{unit === 'usd' ? 'Total cost' : 'Total AI credits'}</h2><span className="hint">Init + implementation</span></div><div className="card-pad">
-        <BarChart ariaLabel={`${unit === 'usd' ? 'Total cost' : 'Total AI credits'} by arm`} rows={sums.map((s) => { const t = addTotals(s.init, s.impl); return { key: s.arm, label: ARM_LABEL[s.arm], color: `var(--arm-${s.arm})`, value: costValue(t, unit), display: fmtCost(t, unit), tip: tip(t) }; })} />
+      <div className="card"><div className="card-head"><h2>{unit === 'credits' ? 'Total AI credits' : 'Total cost'}</h2><span className="hint">{unit === 'none' ? 'Add token prices in Settings' : 'Init + implementation'}</span></div><div className="card-pad">
+        {unit === 'none'
+          ? <p className="small muted">Gemini CLI reports tokens but no price. Enter your model's prices per million tokens on the Settings tab to see estimated dollars here.</p>
+          : <BarChart ariaLabel={`${unit === 'credits' ? 'Total AI credits' : 'Total cost'} by arm`} rows={sums.map((s) => { const t = addTotals(s.init, s.impl); return { key: s.arm, label: ARM_LABEL[s.arm], color: `var(--arm-${s.arm})`, value: costValue(t, unit), display: fmtCost(t, unit), tip: tip(t) }; })} />}
       </div></div>
     </div>
   );
@@ -320,18 +324,23 @@ function SettingsTab({ exp }: { exp: Experiment }) {
   const [prompts, setPrompts] = useState(exp.prompts);
   const [model, setModel] = useState(exp.model);
   const [budget, setBudget] = useState(exp.maxBudgetUsd ? String(exp.maxBudgetUsd) : '');
+  const [prices, setPrices] = useState<PriceDraft>(pricesToDraft(exp.prices));
+  const userPriced = !!meta?.agents.find((a) => a.id === exp.agent)?.userPriced;
   const [confirm, setConfirm] = useState('');
-  const save = () => run(() => api('PATCH', `/api/experiments/${exp.id}`, { prompts, model, maxBudgetUsd: budget ? Number(budget) : null }), 'Settings saved');
+  const save = () => run(() => api('PATCH', `/api/experiments/${exp.id}`, { prompts, model, maxBudgetUsd: budget ? Number(budget) : null, ...(userPriced ? { prices } : {}) }), 'Settings saved');
   return (
     <div className="stack" style={{ maxWidth: 980 }}>
       <div className="card card-pad stack">
         <h2>Run settings</h2>
         <div className="grid-2">
           <div className="field"><label htmlFor="m">Model</label><input id="m" className="input code" value={model} onChange={(e) => setModel(e.target.value)} /><span className="help">Applies to tasks started after saving. Keep it the same across arms for a fair comparison.</span></div>
-          {exp.agent === 'github-copilot'
+          {userPriced
+            ? <div className="field"><span className="label">Budget cap</span><span className="help">Gemini CLI has no per-session budget cap. Watch tokens on the Initialize and Features tabs.</span></div>
+            : exp.agent === 'github-copilot'
             ? <div className="field"><span className="label">Budget cap</span><span className="help">Copilot meters AI credits, not dollars, so AgentBench sets no per-session cap. Watch usage on the Initialize and Features tabs.</span></div>
             : <div className="field"><label htmlFor="b">Budget cap per agent session (USD)</label><input id="b" className="input code" type="number" min="0" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" /></div>}
         </div>
+        {userPriced && <PriceFields value={prices} onChange={setPrices} />}
       </div>
       <div className="card card-pad stack">
         <div>

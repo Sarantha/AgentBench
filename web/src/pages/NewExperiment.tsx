@@ -2,11 +2,11 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Check, FolderOpen, Info, Rocket } from 'lucide-react';
 import { api, useMeta } from '../api';
-import { FolderPicker, useAction } from '../components';
+import { FolderPicker, PriceFields, useAction, type PriceDraft } from '../components';
 import { ARM_BLURB, ARM_LABEL } from '../lib';
 import { ARM_KEYS, type ArmKey, type Experiment } from '../types';
 
-const MODEL_LABEL: Record<string, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku', auto: 'Auto' };
+const MODEL_LABEL: Record<string, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku', auto: 'Auto', flash: 'Flash', pro: 'Pro', 'flash-lite': 'Flash-Lite' };
 
 export function NewExperimentPage() {
   const meta = useMeta();
@@ -23,6 +23,7 @@ export function NewExperimentPage() {
   const [setupCommand, setSetupCommand] = useState('');
   const [parallel, setParallel] = useState(true);
   const [budget, setBudget] = useState('');
+  const [prices, setPrices] = useState<PriceDraft>({ input: '', cachedInput: '', output: '' });
 
   useEffect(() => {
     if (sourcePath && !name) setName(sourcePath.split(/[\\/]/).filter(Boolean).pop() || '');
@@ -31,11 +32,15 @@ export function NewExperimentPage() {
   const agentInfo = meta?.agents.find((a) => a.id === agent);
   const models = agentInfo?.models?.length ? agentInfo.models : ['sonnet', 'opus', 'haiku'];
   const isCopilot = agent === 'github-copilot';
+  const isGemini = agent === 'gemini';
+  const noBudgetCap = isCopilot || isGemini;
   const pickAgent = (id: string) => {
     setAgent(id);
     const info = meta?.agents.find((a) => a.id === id);
     setModel(info?.defaultModel || info?.models?.[0] || 'sonnet');
     setCustomModel('');
+    // Free-tier Gemini API keys have low rate limits; parallel arms would throttle each other.
+    if (id === 'gemini') setParallel(false);
   };
 
   const toggle = (a: ArmKey) => setArms((s) => (s.includes(a) ? s.filter((x) => x !== a) : [...s, a]));
@@ -44,7 +49,8 @@ export function NewExperimentPage() {
   const submit = () => run(async () => {
     const exp = await api<Experiment>('POST', '/api/experiments', {
       name, sourcePath, arms, agent, model: customModel.trim() || model,
-      graphifyInitMode: gMode, setupCommand, parallel, maxBudgetUsd: budget && !isCopilot ? Number(budget) : null,
+      graphifyInitMode: gMode, setupCommand, parallel, maxBudgetUsd: budget && !noBudgetCap ? Number(budget) : null,
+      ...(agentInfo?.userPriced ? { prices } : {}),
     });
     nav(`/e/${exp.id}`);
   });
@@ -102,7 +108,9 @@ export function NewExperimentPage() {
               <span className="help">
                 {isCopilot
                   ? 'Rosetta arms load Rosetta’s Copilot plugin. Graphify arms get its Copilot skill in .github/skills. Usage is reported in AI credits.'
-                  : 'Adapters are pluggable. See server/agents/index.js.'}
+                  : isGemini
+                    ? 'Uses your Gemini API key. Rosetta arms load Rosetta as a Gemini extension. Graphify arms get its Gemini skill, GEMINI.md and hook. Each run uses its own Gemini home, so your ~/.gemini is never loaded.'
+                    : 'Adapters are pluggable. See server/agents/index.js.'}
               </span>
             </div>
             <div className="field">
@@ -113,7 +121,7 @@ export function NewExperimentPage() {
                 </div>
                 <input className="input code" style={{ flex: 1, minWidth: 140 }} value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="or model id" aria-label="Custom model id" />
               </div>
-              <span className="help">{agentInfo?.modelHint || 'Every arm uses the same model.'}{isCopilot ? ' Pick one fixed model for a fair comparison; Auto may route arms to different models.' : ''}</span>
+              <span className="help">{agentInfo?.modelHint || 'Every arm uses the same model.'}{isCopilot ? ' Pick one fixed model for a fair comparison; Auto may route arms to different models.' : ''}{isGemini ? ' Gemini CLI may still use other models for its own subagents; the Log shows which.' : ''}</span>
             </div>
             {usesGraphify && (
               <div className="field">
@@ -131,14 +139,14 @@ export function NewExperimentPage() {
                 <button type="button" aria-pressed={parallel} onClick={() => setParallel(true)}>In parallel</button>
                 <button type="button" aria-pressed={!parallel} onClick={() => setParallel(false)}>One at a time</button>
               </div>
-              <span className="help">Parallel is faster. One at a time avoids rate-limit interference between arms.</span>
+              <span className="help">Parallel is faster. One at a time avoids rate-limit interference between arms{isGemini ? ', and is safer on a free-tier Gemini key' : ''}.</span>
             </div>
             <div className="field">
               <label htmlFor="setup">Setup command (optional)</label>
               <input id="setup" className="input code" value={setupCommand} onChange={(e) => setSetupCommand(e.target.value)} placeholder="npm ci" />
               <span className="help">Runs once in every workspace after cloning, for example to install dependencies for the tests.</span>
             </div>
-            {!isCopilot && (
+            {!noBudgetCap && (
               <div className="field">
                 <label htmlFor="budget">Budget cap per agent session, USD (optional)</label>
                 <input id="budget" className="input code" type="number" min="0" step="0.5" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" />
@@ -146,6 +154,7 @@ export function NewExperimentPage() {
               </div>
             )}
           </div>
+          {agentInfo?.userPriced && <PriceFields value={prices} onChange={setPrices} />}
         </section>
 
         <div className="row" style={{ justifyContent: 'flex-end' }}>

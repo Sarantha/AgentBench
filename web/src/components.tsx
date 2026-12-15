@@ -4,8 +4,8 @@ import {
   Loader2, MessageSquareReply, RotateCcw, Square, Terminal, X, XCircle, ArrowUp, Play,
 } from 'lucide-react';
 import { api, useTaskLog } from './api';
-import { ARM_LABEL, STATUS_LABEL, costLabel, fmtCost, fmtDuration, fmtInt, fmtTokens, taskUsage, tokensOf, useCostUnit } from './lib';
-import type { ArmKey, Experiment, LogEntry, Task } from './types';
+import { ARM_LABEL, STATUS_LABEL, costLabel, fmtCost, fmtDuration, fmtInt, fmtTokens, taskUsage, tokensOf, useCostUnit, useLiveUsage } from './lib';
+import type { ArmKey, Experiment, LogEntry, Prices, Task } from './types';
 
 // ---------- toasts ----------
 type Toast = { id: number; text: string; kind: 'error' | 'ok' };
@@ -109,8 +109,9 @@ export function TokenPanel({ task, compact }: { task?: Task; compact?: boolean }
   const u = taskUsage(task);
   const live = !!task?.live;
   const unit = useCostUnit();
-  // Copilot reports usage only when a session ends, so a running session shows no live counters.
-  const pendingReport = unit === 'credits' && task?.status === 'running' && !live;
+  const liveUsage = useLiveUsage();
+  // Copilot and Gemini CLI report usage only when a session ends, so a running session shows no live counters.
+  const pendingReport = (unit === 'credits' || !liveUsage) && task?.status === 'running' && !live;
   return (
     <div className="stack" style={{ gap: 8 }}>
       <div className="tok-total">
@@ -404,6 +405,36 @@ export function Markdown({ text }: { text: string }) {
     <div className="md-preview">
       {fm && <div className="fm">{fm}</div>}
       <div dangerouslySetInnerHTML={{ __html: html.join('') }} />
+    </div>
+  );
+}
+
+// ---------- token prices (agents that report no price, such as Gemini CLI) ----------
+export type PriceDraft = { input: string; cachedInput: string; output: string };
+export const pricesToDraft = (p?: Prices | null): PriceDraft => ({
+  input: p?.input != null ? String(p.input) : '', cachedInput: p?.cachedInput != null ? String(p.cachedInput) : '', output: p?.output != null ? String(p.output) : '',
+});
+export function PriceFields({ value, onChange }: { value: PriceDraft; onChange: (v: PriceDraft) => void }) {
+  const field = (key: keyof PriceDraft, label: string) => (
+    <div className="field" style={{ flex: '1 1 150px' }}>
+      <label htmlFor={'price-' + key}>{label}</label>
+      <input id={'price-' + key} className="input code" type="number" min="0" step="0.01" inputMode="decimal" value={value[key]} placeholder="—"
+        onChange={(e) => onChange({ ...value, [key]: e.target.value })} />
+    </div>
+  );
+  return (
+    <div className="field">
+      <span className="label">Token prices, USD per 1 million tokens (optional)</span>
+      <div className="row" style={{ flexWrap: 'wrap', alignItems: 'flex-start' }}>
+        {field('input', 'Input')}
+        {field('cachedInput', 'Cached input')}
+        {field('output', 'Output (incl. thinking)')}
+      </div>
+      <span className="help">
+        Gemini CLI reports tokens but no price. Copy your model's prices from{' '}
+        <a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noreferrer">ai.google.dev/gemini-api/docs/pricing</a>{' '}
+        to see estimated dollars. Leave empty on the free tier. You can change them later; past runs are re-priced.
+      </span>
     </div>
   );
 }
