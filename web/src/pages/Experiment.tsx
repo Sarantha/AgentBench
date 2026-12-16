@@ -180,6 +180,13 @@ function HeadToHeadCard({ exp }: { exp: Experiment }) {
           </div>
         </div>
       )}
+      {h.unreliableEval.length > 0 && (
+        <div className="card-pad" style={{ paddingBottom: 0 }}>
+          <div className="callout warn small"><AlertTriangle size={16} aria-hidden />
+            <span>The accuracy scores for {h.unreliableEval.join(', ')} don't measure the implementations: the hidden tests' environment broke, so command cases failed without testing the code. Re-run the evaluation on the <Link to={`/e/${exp.id}/features`}>Features tab</Link>.</span>
+          </div>
+        </div>
+      )}
       <div className="table-wrap">
         <table className="data">
           <thead><tr><th>Metric</th><th className="num"><ArmChip arm="rosetta" short /></th><th className="num"><ArmChip arm="both" short /></th><th className="num">Difference</th></tr></thead>

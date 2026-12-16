@@ -52,6 +52,8 @@ export interface CaseResult {
 export interface ArmResult {
   status: 'running' | 'done' | 'failed'; cases: CaseResult[]; score?: number; passed?: number; total?: number;
   startedAt?: string; endedAt?: string; error?: string; evaluatedCommit?: string; suiteHash?: string;
+  /** Result of the suite's setup command. ok: false means command cases may have failed for environment reasons. */
+  setup?: { ok: boolean; code?: number; timedOut?: boolean; tail?: string };
 }
 
 export interface Feature {

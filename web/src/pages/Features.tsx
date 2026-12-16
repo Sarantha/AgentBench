@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { api, useMeta } from '../api';
 import { ArmChip, Empty, Markdown, Modal, StatusPill, TaskCard, useAction } from '../components';
-import { ARM_LABEL, fmtInt, fmtPct, isActive } from '../lib';
+import { ARM_LABEL, evalProblem, fmtInt, fmtPct, isActive } from '../lib';
 import type { ArmKey, CaseResult, Experiment, Feature } from '../types';
 
 const hash = (s: string) => { let h = 0; for (let i = 0; i < (s || '').length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; return (h >>> 0).toString(16); };
@@ -380,6 +380,18 @@ function EvaluatePanel({ exp, f }: { exp: Experiment; f: Feature }) {
       </div>
       {!f.tests && <div className="callout warn small"><AlertTriangle size={16} />Write the hidden tests first.</div>}
       {f.testErrors.length > 0 && <div className="callout error small"><AlertTriangle size={16} />The test suite has errors. Fix them in Hidden tests.</div>}
+      {exp.arms.filter((a) => evalProblem(f.results[a])).map((a) => {
+        const r = f.results[a]!;
+        return (
+          <div key={a} className="callout warn small" style={{ alignItems: 'flex-start' }}>
+            <AlertTriangle size={16} aria-hidden style={{ flexShrink: 0, marginTop: 2 }} />
+            <div className="stack" style={{ gap: 6, minWidth: 0 }}>
+              <span><strong>{ARM_LABEL[a]}: {evalProblem(r)}.</strong> Command cases failed without testing the code, so this score doesn't measure the implementation. Fix the cause, then re-run the evaluation.</span>
+              {r.setup?.tail && <pre className="mono small" style={{ margin: 0, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 180, overflow: 'auto' }}>{r.setup.tail}</pre>}
+            </div>
+          </div>
+        );
+      })}
 
       <div className="card">
         <div className="card-head"><h2>Results matrix</h2><span className="hint">Select a result to see its output</span></div>

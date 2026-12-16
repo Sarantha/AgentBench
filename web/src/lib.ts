@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { ArmKey, Experiment, Meta, Task, ToolStats, Totals, Usage } from './types';
+import type { ArmKey, ArmResult, Experiment, Meta, Task, ToolStats, Totals, Usage } from './types';
 
 export const ARM_LABEL: Record<ArmKey, string> = {
   baseline: 'Baseline',
@@ -126,10 +126,26 @@ export interface HeadToHead {
   toolsR: ToolStats | null; toolsB: ToolStats | null;
   /** Features both arms were evaluated on; accuracy numbers cover only these. */
   evalFeatures: number; accR: number | null; accB: number | null;
+  /** Evaluated features whose test environment broke (see evalProblem), so their scores mean little. */
+  unreliableEval: string[];
   wins: { both: number; rosetta: number; tie: number };
   cheaper: { both: number; rosetta: number };
   /** Features needed for implementation savings to repay Graphify's setup: 0 = no extra setup cost, null = no savings. */
   breakEven: { tokens: number | null; cost: number | null };
+}
+
+/** Module-format errors from the harness folder leaking into the workspace (fixed; older results show it). */
+const MODULE_LEAK = /require is not defined in ES module scope|ERR_REQUIRE_ESM/;
+
+/**
+ * Why an evaluation's score is not a fair measure of the implementation, or null when it is.
+ * Covers a failed suite setup and the old ES-module leak, where command cases could not run at all.
+ */
+export function evalProblem(r: ArmResult | undefined): string | null {
+  if (!r || r.status !== 'done') return null;
+  if (r.setup && !r.setup.ok) return r.setup.timedOut ? 'test setup timed out' : `test setup failed (exit ${r.setup.code})`;
+  if (r.cases.some((c) => c.kind === 'command' && !c.pass && MODULE_LEAK.test(c.output || ''))) return 'test files could not load (module format error, fixed since)';
+  return null;
 }
 
 const addStats = (a: ToolStats | null, b: ToolStats): ToolStats => (a
@@ -143,7 +159,7 @@ export function headToHead(exp: Experiment, unit: CostUnit): HeadToHead | null {
   const both = armSummary(exp, 'both');
   const h: HeadToHead = {
     rosetta, both, implFeatures: 0, implR: zeroTotals(), implB: zeroTotals(), toolsR: null, toolsB: null,
-    evalFeatures: 0, accR: null, accB: null, wins: { both: 0, rosetta: 0, tie: 0 }, cheaper: { both: 0, rosetta: 0 },
+    evalFeatures: 0, accR: null, accB: null, unreliableEval: [], wins: { both: 0, rosetta: 0, tie: 0 }, cheaper: { both: 0, rosetta: 0 },
     breakEven: { tokens: null, cost: null },
   };
   let sumR = 0; let sumB = 0;
@@ -162,6 +178,7 @@ export function headToHead(exp: Experiment, unit: CostUnit): HeadToHead | null {
     if (rr?.status === 'done' && rb?.status === 'done' && rr.score !== undefined && rb.score !== undefined) {
       h.evalFeatures++; sumR += rr.score; sumB += rb.score;
       if (Math.abs(rb.score - rr.score) < 1e-9) h.wins.tie++; else if (rb.score > rr.score) h.wins.both++; else h.wins.rosetta++;
+      if (evalProblem(rr) || evalProblem(rb)) h.unreliableEval.push(f.id);
     }
   }
   if (h.evalFeatures) { h.accR = sumR / h.evalFeatures; h.accB = sumB / h.evalFeatures; }

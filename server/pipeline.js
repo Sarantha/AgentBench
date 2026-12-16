@@ -556,7 +556,15 @@ const FNS = {
       if (suite.setup) {
         log(`$ ${suite.setup}`);
         const r = await runCmd(suite.setup, [], { cwd, shell: true, timeoutMs: 900_000, signal: controller(taskId).signal, onLine: (l) => log(l.slice(0, 400)) });
-        if (r.code !== 0) log(`Setup exited with ${r.code}; continuing — dependent cases will likely fail.`);
+        if (r.code !== 0) {
+          // Keep the end of the output (progress bars redraw with \r, so split on it too): it is
+          // the only record of why the test environment could not be prepared.
+          const tail = `${r.stdout}\n${r.stderr}`.split(/\r?\n|\r/).map((l) => l.trimEnd()).filter(Boolean).slice(-25).join('\n');
+          const why = r.timedOut ? 'timed out after 15 minutes' : `exited with ${r.code}`;
+          log(`Setup ${why}; continuing, but command cases that need it will fail for reasons unrelated to the implementation.`);
+          if (tail) log(`Setup output (last lines):\n${tail}`);
+          setResult({ setup: { ok: false, code: r.code, timedOut: r.timedOut, tail: tail.slice(-4000) } });
+        } else setResult({ setup: { ok: true } });
       }
       const cases = [];
       for (const c of suite.cases) {

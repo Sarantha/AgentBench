@@ -30,8 +30,10 @@ export const DEFAULT_PROMPTS = {
   implGraphify:
     'Use the graphify skill and the knowledge graph in graphify-out/ to explore and navigate the codebase before and while you work. Implement the following feature in this repository. Work until it is complete and verified.\n\n{{spec}}',
   // Exactly implRosetta plus one Graphify sentence, so the prompt differs only by Graphify.
+  // Names the commands, not the skill: CLAUDE.md/GEMINI.md already explain them, and loading the
+  // ~55 KB graphify skill adds ~14k tokens that are re-sent on every later turn.
   implBoth:
-    '/coding-flow Implement the following feature specification in this repository. Use the graphify skill and the knowledge graph in graphify-out/ to explore and navigate the codebase.\n\n{{spec}}',
+    '/coding-flow Implement the following feature specification in this repository. Use the graphify commands and the knowledge graph in graphify-out/ to explore and navigate the codebase.\n\n{{spec}}',
 };
 
 export const render = (tpl, vars) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? '');

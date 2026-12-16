@@ -11,6 +11,19 @@ export const HOME = path.resolve(process.env.AGENTBENCH_HOME || path.join(ROOT, 
 const EXP_DIR = path.join(HOME, 'experiments');
 fs.mkdirSync(EXP_DIR, { recursive: true });
 
+// Arm workspaces sit under HOME. Node looks up the folder tree for the nearest package.json to
+// decide whether a .js file is CommonJS or an ES module, so a repository without a root
+// package.json would inherit AgentBench's own "type": "module" and every CommonJS hidden test
+// (and agent script) would fail with "require is not defined". This file stops that lookup at HOME.
+const boundary = path.join(HOME, 'package.json');
+const BOUNDARY = { private: true, type: 'commonjs', description: 'Written by AgentBench: keeps its own "type": "module" out of the arm workspaces below. Do not delete.' };
+try {
+  const cur = fs.existsSync(boundary) ? JSON.parse(fs.readFileSync(boundary, 'utf8')) : null;
+  if (cur?.type !== 'commonjs') fs.writeFileSync(boundary, JSON.stringify(BOUNDARY, null, 2) + '\n');
+} catch (e) {
+  console.warn(`Could not write ${boundary}: ${e.message}. Hidden tests in repositories without a root package.json may fail.`);
+}
+
 const cache = new Map();
 
 export const newId = (prefix = '') => prefix + crypto.randomBytes(5).toString('hex');
