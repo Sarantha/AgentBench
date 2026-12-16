@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react';
-import type { ArmKey, Experiment, Meta, Task, Totals, Usage } from './types';
+import type { ArmKey, Experiment, Meta, Task, ToolStats, Totals, Usage } from './types';
 
 export const ARM_LABEL: Record<ArmKey, string> = {
   baseline: 'Baseline',
@@ -11,7 +11,7 @@ export const ARM_BLURB: Record<ArmKey, string> = {
   baseline: 'Plain agent, no tooling. The control group.',
   rosetta: 'Rosetta plugin: init-workspace-flow, then /coding-flow.',
   graphify: 'Graphify knowledge graph and skill, scoped to this workspace.',
-  both: 'Graphify graph first, then Rosetta on top.',
+  both: 'Rosetta plus the Graphify knowledge graph and skill.',
 };
 
 export const zeroTotals = (): Totals => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0, costUsd: 0, credits: 0, premiumRequests: 0, durationMs: 0, turns: 0, segments: 0 });
@@ -68,7 +68,8 @@ export function addTotals(a: Totals, b: Totals): Totals {
 
 export interface ArmSummary {
   arm: ArmKey;
-  init: Totals; impl: Totals; judge: Totals;
+  /** init includes sharedInit: the Rosetta setup the Both arm copied, when the setup is shared. */
+  init: Totals; ownInit: Totals; sharedInit: Totals | null; impl: Totals; judge: Totals;
   gates: number; humanWaitMs: number;
   filesChanged: number; additions: number; deletions: number;
   accuracy: number | null; passed: number; total: number; evaluatedFeatures: number; implementedFeatures: number;
@@ -77,13 +78,17 @@ export interface ArmSummary {
 
 export function armSummary(exp: Experiment, arm: ArmKey): ArmSummary {
   const s: ArmSummary = {
-    arm, init: zeroTotals(), impl: zeroTotals(), judge: zeroTotals(), gates: 0, humanWaitMs: 0,
+    arm, init: zeroTotals(), ownInit: zeroTotals(), sharedInit: null, impl: zeroTotals(), judge: zeroTotals(), gates: 0, humanWaitMs: 0,
     filesChanged: 0, additions: 0, deletions: 0, accuracy: null, passed: 0, total: 0, evaluatedFeatures: 0, implementedFeatures: 0,
     initStatus: 'not started',
   };
   const initTask = exp.tasks[exp.armState[arm]?.initTaskId || ''];
   if (initTask) {
-    s.init = taskUsage(initTask);
+    s.init = s.ownInit = taskUsage(initTask);
+    if (arm === 'both' && exp.sharedRosettaInit) {
+      const shared = exp.tasks[exp.armState.both?.sharedFrom?.taskId || exp.armState.rosetta?.initTaskId || ''];
+      if (shared) { s.sharedInit = taskUsage(shared); s.init = addTotals(s.ownInit, s.sharedInit); }
+    }
     s.gates += initTask.gates;
     s.humanWaitMs += initTask.humanWaitMs;
     s.initStatus = initTask.status;
@@ -107,6 +112,68 @@ export function armSummary(exp: Experiment, arm: ArmKey): ArmSummary {
   }
   if (s.evaluatedFeatures) s.accuracy = scoreSum / s.evaluatedFeatures;
   return s;
+}
+
+/** True when the Both arm was set up from an older Rosetta setup than the Rosetta arm has now. */
+export const sharedSetupStale = (exp: Experiment) =>
+  !!exp.sharedRosettaInit && !!exp.armState.both?.initialized && exp.armState.both?.sharedFrom?.commit !== exp.armState.rosetta?.initCommit;
+
+export interface HeadToHead {
+  rosetta: ArmSummary; both: ArmSummary;
+  /** Features both arms finished implementing; implementation numbers cover only these. */
+  implFeatures: number; implR: Totals; implB: Totals;
+  /** Exploration on those features; null when no finished task has stats yet. */
+  toolsR: ToolStats | null; toolsB: ToolStats | null;
+  /** Features both arms were evaluated on; accuracy numbers cover only these. */
+  evalFeatures: number; accR: number | null; accB: number | null;
+  wins: { both: number; rosetta: number; tie: number };
+  cheaper: { both: number; rosetta: number };
+  /** Features needed for implementation savings to repay Graphify's setup: 0 = no extra setup cost, null = no savings. */
+  breakEven: { tokens: number | null; cost: number | null };
+}
+
+const addStats = (a: ToolStats | null, b: ToolStats): ToolStats => (a
+  ? { graphify: a.graphify + b.graphify, graphifyCalls: a.graphifyCalls + b.graphifyCalls, graphifySub: a.graphifySub + b.graphifySub, reads: a.reads + b.reads, toolCalls: a.toolCalls + b.toolCalls }
+  : { ...b });
+
+/** Rosetta + Graphify against Rosetta alone, on the features both arms completed. */
+export function headToHead(exp: Experiment, unit: CostUnit): HeadToHead | null {
+  if (!exp.arms.includes('rosetta') || !exp.arms.includes('both')) return null;
+  const rosetta = armSummary(exp, 'rosetta');
+  const both = armSummary(exp, 'both');
+  const h: HeadToHead = {
+    rosetta, both, implFeatures: 0, implR: zeroTotals(), implB: zeroTotals(), toolsR: null, toolsB: null,
+    evalFeatures: 0, accR: null, accB: null, wins: { both: 0, rosetta: 0, tie: 0 }, cheaper: { both: 0, rosetta: 0 },
+    breakEven: { tokens: null, cost: null },
+  };
+  let sumR = 0; let sumB = 0;
+  for (const f of exp.features) {
+    const tr = exp.tasks[f.implTasks.rosetta || ''];
+    const tb = exp.tasks[f.implTasks.both || ''];
+    if (tr?.status === 'done' && tb?.status === 'done') {
+      h.implFeatures++;
+      h.implR = addTotals(h.implR, tr.totals); h.implB = addTotals(h.implB, tb.totals);
+      if (tr.toolStats) h.toolsR = addStats(h.toolsR, tr.toolStats);
+      if (tb.toolStats) h.toolsB = addStats(h.toolsB, tb.toolStats);
+      const kr = tokensOf(tr.totals); const kb = tokensOf(tb.totals);
+      if (kb < kr) h.cheaper.both++; else if (kr < kb) h.cheaper.rosetta++;
+    }
+    const rr = f.results.rosetta; const rb = f.results.both;
+    if (rr?.status === 'done' && rb?.status === 'done' && rr.score !== undefined && rb.score !== undefined) {
+      h.evalFeatures++; sumR += rr.score; sumB += rb.score;
+      if (Math.abs(rb.score - rr.score) < 1e-9) h.wins.tie++; else if (rb.score > rr.score) h.wins.both++; else h.wins.rosetta++;
+    }
+  }
+  if (h.evalFeatures) { h.accR = sumR / h.evalFeatures; h.accB = sumB / h.evalFeatures; }
+  const payback = (extra: number, saved: number) => {
+    if (!h.implFeatures) return null;
+    if (extra <= 0) return 0;
+    const perFeature = saved / h.implFeatures;
+    return perFeature > 0 ? Math.ceil(extra / perFeature) : null;
+  };
+  h.breakEven.tokens = payback(tokensOf(both.init) - tokensOf(rosetta.init), tokensOf(h.implR) - tokensOf(h.implB));
+  if (unit !== 'none') h.breakEven.cost = payback(costValue(both.init, unit) - costValue(rosetta.init, unit), costValue(h.implR, unit) - costValue(h.implB, unit));
+  return h;
 }
 
 export function harnessOverhead(exp: Experiment): Totals {

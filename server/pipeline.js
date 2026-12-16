@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { get, update, touch, newId, expDir, logFile, create } from './store.js';
+import { get, update, touch, newId, expDir, logFile, create, list } from './store.js';
 import { emit } from './events.js';
 import { getAdapter } from './agents/index.js';
 import { runCmd } from './proc.js';
@@ -17,6 +17,7 @@ import {
   specPrompt, testsPrompt, judgePrompt,
 } from './prompts.js';
 import { parseSuite, runCommandCase } from './testsuite.js';
+import { toolStats } from './toolstats.js';
 
 export const ARMS = {
   baseline: { key: 'baseline', label: 'Baseline', rosetta: false, graphify: false },
@@ -63,6 +64,19 @@ function appendLog(expId, taskId, entries) {
   fs.appendFileSync(file, stamped.map((e) => JSON.stringify(e)).join('\n') + '\n');
   emit('log', { expId, taskId, entries: stamped });
 }
+/** Task kinds whose logs are summarized into Graphify lookups versus file reads. */
+const STATS_KINDS = new Set(['init', 'implement']);
+
+/** Adds tool stats to finished tasks recorded before they were collected. Runs once at startup. */
+export function backfillToolStats() {
+  for (const exp of list()) {
+    const missing = Object.values(exp.tasks || {}).filter((t) => t.status === 'done' && STATS_KINDS.has(t.kind) && !t.toolStats);
+    if (!missing.length) continue;
+    const stats = Object.fromEntries(missing.map((t) => [t.id, toolStats(readLog(exp.id, t.id))]));
+    update(exp.id, (e) => { for (const [id, s] of Object.entries(stats)) e.tasks[id].toolStats = s; });
+  }
+}
+
 export function readLog(expId, taskId) {
   const file = logFile(expId, taskId);
   if (!fs.existsSync(file)) return [];
@@ -117,9 +131,11 @@ async function advance(expId, taskId) {
       const task = exp?.tasks[taskId];
       if (!task || task.status === 'cancelled') return;
       if (task.stepIndex >= task.steps.length) {
+        const stats = STATS_KINDS.has(task.kind) ? toolStats(readLog(expId, taskId)) : null;
         update(expId, (e) => {
           const t = e.tasks[taskId];
           t.status = 'done'; t.endedAt = now(); t.live = null;
+          if (stats) t.toolStats = stats;
         });
         return;
       }
@@ -355,6 +371,47 @@ const FNS = {
     }
   },
 
+  /**
+   * Shared Rosetta setup for the Both arm: wait for the Rosetta arm's initialization, then make
+   * this workspace an exact copy of it (its init commit, plus git-ignored files Rosetta wrote).
+   * Rosetta's tokens stay on the Rosetta arm's task; this task only measures what Graphify adds.
+   */
+  async adoptRosettaInit({ expId, taskId, cwd, log }) {
+    let said = false;
+    for (;;) {
+      const e = get(expId);
+      if (e.tasks[taskId]?.status === 'cancelled' || controller(taskId).signal.aborted) throw new Error('Cancelled.');
+      const rs = e.armState.rosetta;
+      const rt = e.tasks[rs?.initTaskId];
+      if (rs?.initialized && rs.initCommit && rt?.status === 'done') break;
+      if (!['queued', 'running', 'awaiting_input'].includes(rt?.status)) {
+        throw new Error('The Rosetta arm is not initialized. Rosetta + Graphify reuses its setup, so initialize Rosetta first, then retry.');
+      }
+      if (!said) { log("Waiting for the Rosetta arm's initialization to finish…"); said = true; }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    const rs = get(expId).armState.rosetta;
+    const from = armPath(expId, 'rosetta');
+    log(`Copying the Rosetta arm's initialized workspace (commit ${rs.initCommit.slice(0, 8)})`);
+    await git(cwd, ['fetch', '--quiet', '--no-tags', from, rs.initCommit]);
+    await git(cwd, ['reset', '--hard', '--quiet', rs.initCommit]);
+    await resetWorkingTree(cwd);
+    // Files Rosetta generated that the repo's .gitignore excludes are not in the commit; copy them too.
+    const ignored = await runCmd('git', ['ls-files', '--others', '--ignored', '--exclude-standard', '--directory', '-z'], { cwd: from });
+    let copied = 0;
+    for (const rel of ignored.stdout.split('\0').filter(Boolean)) {
+      const clean = rel.replace(/[\\/]+$/, '');
+      if (clean.split(/[\\/]/).some((p) => ['node_modules', '.venv', 'venv', '__pycache__', 'graphify-out'].includes(p))) continue;
+      const dest = path.join(cwd, clean);
+      if (fs.existsSync(dest)) continue;
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.cpSync(path.join(from, clean), dest, { recursive: true });
+      copied++;
+    }
+    if (copied) log(`Copied ${copied} git-ignored file(s) or folder(s) from the Rosetta arm.`);
+    update(expId, (e) => { e.armState.both.sharedFrom = { arm: 'rosetta', commit: rs.initCommit, taskId: rs.initTaskId }; });
+  },
+
   async moveCopilotSkill({ cwd, log }) {
     const from = path.join(cwd, '.copilot', 'skills', 'graphify');
     const to = path.join(cwd, '.github', 'skills', 'graphify');
@@ -561,6 +618,8 @@ export function createExperiment(input) {
     prices: adapter.userPriced ? cleanPrices(input.prices) : null,
     parallel: input.parallel !== false,
     arms: Object.keys(ARMS).filter((a) => arms.includes(a)),
+    // Both arm copies the Rosetta arm's setup instead of running Rosetta init again (on by default).
+    sharedRosettaInit: input.sharedRosettaInit !== false && arms.includes('rosetta') && arms.includes('both'),
     prompts: { ...DEFAULT_PROMPTS, ...(input.prompts || {}) },
     armState: {},
     tasks: {},
@@ -587,6 +646,12 @@ export function prepare(expId) {
 function initSteps(exp, arm) {
   const a = ARMS[arm];
   const steps = [];
+  // Shared Rosetta setup: the Both arm starts from the Rosetta arm's initialized workspace and
+  // adds only Graphify, so Graphify is the only difference between the two arms.
+  const shared = arm === 'both' && exp.sharedRosettaInit;
+  if (shared) {
+    steps.push({ id: 'adopt-rosetta', type: 'fn', fn: 'adoptRosettaInit', label: "Copy the Rosetta arm's initialized workspace (shared Rosetta setup)" });
+  }
   if (a.graphify) {
     const platform = getAdapter(exp.agent).graphifyPlatform || 'claude';
     if (platform === 'gemini') {
@@ -607,7 +672,7 @@ function initSteps(exp, arm) {
     }
     steps.push({ id: 'gfx-cost', type: 'fn', fn: 'graphifyCost', label: 'Collect Graphify extraction cost' });
   }
-  if (a.rosetta) {
+  if (a.rosetta && !shared) {
     steps.push({ id: 'rosetta-init', type: 'agent', label: 'Rosetta init-workspace-flow', prompt: exp.prompts.initRosetta, rosetta: true });
   }
   steps.push({ id: 'commit', type: 'fn', fn: 'commitInit', label: arm === 'baseline' ? 'Snapshot (control arm — no initialization)' : 'Snapshot initialized workspace' });
@@ -618,7 +683,14 @@ export function initArms(expId, arms) {
   const exp = get(expId);
   const prepTask = exp.tasks[exp.prepareTaskId];
   if (prepTask?.status !== 'done') throw new Error('Workspaces are not ready yet.');
-  const targets = (arms?.length ? arms : exp.arms).filter((a) => exp.arms.includes(a));
+  let targets = (arms?.length ? arms : exp.arms).filter((a) => exp.arms.includes(a));
+  // The Both arm reuses the Rosetta arm's setup: start Rosetta too if it has not been initialized
+  // and is not running. Arms are kept in ARMS order, so one-at-a-time runs do Rosetta first.
+  if (exp.sharedRosettaInit && targets.includes('both') && !targets.includes('rosetta')) {
+    const rt = exp.tasks[exp.armState.rosetta?.initTaskId];
+    if (!exp.armState.rosetta?.initialized && !['queued', 'running', 'awaiting_input'].includes(rt?.status)) targets.push('rosetta');
+  }
+  targets = Object.keys(ARMS).filter((a) => targets.includes(a));
   const defs = targets
     .filter((arm) => {
       const t = exp.tasks[exp.armState[arm]?.initTaskId];
@@ -714,6 +786,9 @@ export function implement(expId, featureId, arms) {
   const targets = (arms?.length ? arms : exp.arms).filter((a) => exp.arms.includes(a));
   const notReady = targets.filter((a) => !exp.armState[a]?.initialized);
   if (notReady.length) throw new Error(`Initialize these arms first: ${notReady.map((a) => ARMS[a].label).join(', ')}`);
+  if (targets.includes('both') && exp.sharedRosettaInit && exp.armState.both?.sharedFrom?.commit !== exp.armState.rosetta?.initCommit) {
+    throw new Error('Rosetta + Graphify was built on an older Rosetta setup. Re-initialize Rosetta + Graphify first, so both arms start from the same Rosetta setup.');
+  }
   const busy = targets.filter((a) => ['running', 'queued', 'awaiting_input'].includes(exp.tasks[f.implTasks[a]]?.status));
   if (busy.length) throw new Error(`Already implementing in: ${busy.map((a) => ARMS[a].label).join(', ')}`);
   update(expId, (e) => { findFeature(e, featureId).specLocked = true; });

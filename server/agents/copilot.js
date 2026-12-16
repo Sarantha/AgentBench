@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { HOME } from '../store.js';
 import { IS_WIN, killTree, runCmd, which } from '../proc.js';
+import { graphifyInArgs } from '../toolstats.js';
 
 export const COPILOT_DIR = path.join(HOME, 'tools', 'copilot');
 const exeName = IS_WIN ? 'copilot.exe' : 'copilot';
@@ -208,7 +209,7 @@ export const copilot = {
             entries.push({ t: 'text', sub, text: d.content });
             if (!sub) lastText = d.content;
           }
-          for (const r of d.toolRequests || []) entries.push({ t: 'tool', sub, name: r.name, text: summarizeArgs(r.arguments) });
+          for (const r of d.toolRequests || []) entries.push({ t: 'tool', sub, name: r.name, text: summarizeArgs(r.arguments), gfx: graphifyInArgs(r.arguments) });
           log(entries);
           break;
         }

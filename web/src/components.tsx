@@ -323,6 +323,9 @@ export function FolderPicker({ initial, onPick, onClose }: { initial?: string; o
   );
 }
 
+/** The root zoom set by --ui-zoom in styles.css; pointer coordinates are not zoomed, fixed offsets are. */
+export const uiZoom = () => parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
+
 // ---------- bar chart (single measure, one bar per arm) ----------
 export interface BarRow { key: string; label: ReactNode; color: string; value: number; display: string; tip?: [string, string][] }
 export function BarChart({ rows, ariaLabel, max }: { rows: BarRow[]; ariaLabel: string; max?: number }) {
@@ -357,7 +360,7 @@ export function BarChart({ rows, ariaLabel, max }: { rows: BarRow[]; ariaLabel: 
             : '';
           return (
             <g key={r.key} className="row"
-              onMouseMove={(e) => setTip({ x: e.clientX, y: e.clientY, row: r })}
+              onMouseMove={(e) => { const z = uiZoom(); setTip({ x: e.clientX / z, y: e.clientY / z, row: r }); }}
               onMouseLeave={() => setTip(null)}>
               <rect className="hit" x={0} y={top + i * rowH} width={w} height={rowH} />
               <text className="axis-label" x={labelW - 12} y={y + barH / 2 + 4} textAnchor="end">{typeof r.label === 'string' ? r.label : r.key}</text>

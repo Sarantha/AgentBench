@@ -29,8 +29,9 @@ export const DEFAULT_PROMPTS = {
     '/coding-flow Implement the following feature specification in this repository.\n\n{{spec}}',
   implGraphify:
     'Use the graphify skill and the knowledge graph in graphify-out/ to explore and navigate the codebase before and while you work. Implement the following feature in this repository. Work until it is complete and verified.\n\n{{spec}}',
+  // Exactly implRosetta plus one Graphify sentence, so the prompt differs only by Graphify.
   implBoth:
-    '/coding-flow Use the graphify skill and the knowledge graph in graphify-out/ for codebase exploration and navigation. Implement the following feature specification in this repository.\n\n{{spec}}',
+    '/coding-flow Implement the following feature specification in this repository. Use the graphify skill and the knowledge graph in graphify-out/ to explore and navigate the codebase.\n\n{{spec}}',
 };
 
 export const render = (tpl, vars) => tpl.replace(/\{\{(\w+)\}\}/g, (_, k) => vars[k] ?? '');

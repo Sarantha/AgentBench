@@ -20,6 +20,7 @@ import path from 'node:path';
 import { HOME } from '../store.js';
 import { IS_WIN, killTree, runCmd, which } from '../proc.js';
 import { readSettings } from '../settings.js';
+import { graphifyInArgs } from '../toolstats.js';
 
 export const GEMINI_DIR = path.join(HOME, 'tools', 'gemini');
 const HOMES_DIR = path.join(HOME, 'tools', 'gemini-home');
@@ -278,7 +279,7 @@ export const gemini = {
           break;
         case 'tool_use':
           flushText();
-          log([{ t: 'tool', name: ev.tool_name, text: summarizeArgs(ev.parameters) }]);
+          log([{ t: 'tool', name: ev.tool_name, text: summarizeArgs(ev.parameters), gfx: graphifyInArgs(ev.parameters) }]);
           break;
         case 'tool_result':
           flushText();

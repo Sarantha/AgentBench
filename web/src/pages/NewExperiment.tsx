@@ -6,6 +6,14 @@ import { FolderPicker, PriceFields, useAction, type PriceDraft } from '../compon
 import { ARM_BLURB, ARM_LABEL } from '../lib';
 import { ARM_KEYS, type ArmKey, type Experiment } from '../types';
 
+/** The default comparison: does adding Graphify to Rosetta help? */
+const PAIR: ArmKey[] = ['rosetta', 'both'];
+const PRESETS: { label: string; arms: ArmKey[] }[] = [
+  { label: 'Rosetta vs Rosetta + Graphify', arms: PAIR },
+  { label: 'All four arms', arms: [...ARM_KEYS] },
+];
+const sameArms = (a: ArmKey[], b: ArmKey[]) => a.length === b.length && a.every((x) => b.includes(x));
+
 const MODEL_LABEL: Record<string, string> = { sonnet: 'Sonnet', opus: 'Opus', haiku: 'Haiku', auto: 'Auto', flash: 'Flash', pro: 'Pro', 'flash-lite': 'Flash-Lite' };
 
 export function NewExperimentPage() {
@@ -15,7 +23,8 @@ export function NewExperimentPage() {
   const [picker, setPicker] = useState(false);
   const [sourcePath, setSourcePath] = useState('');
   const [name, setName] = useState('');
-  const [arms, setArms] = useState<ArmKey[]>([...ARM_KEYS]);
+  const [arms, setArms] = useState<ArmKey[]>([...PAIR]);
+  const [sharedInit, setSharedInit] = useState(true);
   const [agent, setAgent] = useState('claude-code');
   const [model, setModel] = useState('sonnet');
   const [customModel, setCustomModel] = useState('');
@@ -45,11 +54,12 @@ export function NewExperimentPage() {
 
   const toggle = (a: ArmKey) => setArms((s) => (s.includes(a) ? s.filter((x) => x !== a) : [...s, a]));
   const usesGraphify = arms.includes('graphify') || arms.includes('both');
+  const pairSelected = arms.includes('rosetta') && arms.includes('both');
 
   const submit = () => run(async () => {
     const exp = await api<Experiment>('POST', '/api/experiments', {
       name, sourcePath, arms, agent, model: customModel.trim() || model,
-      graphifyInitMode: gMode, setupCommand, parallel, maxBudgetUsd: budget && !noBudgetCap ? Number(budget) : null,
+      graphifyInitMode: gMode, setupCommand, parallel, sharedRosettaInit: pairSelected && sharedInit, maxBudgetUsd: budget && !noBudgetCap ? Number(budget) : null,
       ...(agentInfo?.userPriced ? { prices } : {}),
     });
     nav(`/e/${exp.id}`);
@@ -83,6 +93,9 @@ export function NewExperimentPage() {
 
         <section className="card card-pad stack" aria-labelledby="s2">
           <h2 id="s2">2 · Arms</h2>
+          <div className="seg" role="group" aria-label="Arm presets">
+            {PRESETS.map((p) => <button key={p.label} type="button" aria-pressed={sameArms(arms, p.arms)} onClick={() => setArms([...p.arms])}>{p.label}</button>)}
+          </div>
           <div className="armpick">
             {ARM_KEYS.map((a) => (
               <button key={a} type="button" className="armopt" aria-pressed={arms.includes(a)} onClick={() => toggle(a)} style={{ ['--arm-color' as any]: `var(--arm-${a})` }}>
@@ -92,8 +105,22 @@ export function NewExperimentPage() {
               </button>
             ))}
           </div>
-          {!arms.includes('baseline') && (
+          {sameArms(arms, PAIR) ? (
+            <div className="callout info small"><Info size={16} aria-hidden />Compares Rosetta alone with Rosetta + Graphify on the same features and hidden tests. The Overview and Results tabs show the difference in tokens, cost and accuracy.</div>
+          ) : !arms.includes('baseline') && (
             <div className="callout info small"><Info size={16} aria-hidden />Without the Baseline arm you can compare Rosetta and Graphify with each other, but you cannot see whether either one beats a plain agent.</div>
+          )}
+          {pairSelected && (
+            <div className="field">
+              <span className="label" id="sh-l">Rosetta setup for Rosetta + Graphify</span>
+              <div className="seg" role="group" aria-labelledby="sh-l">
+                <button type="button" aria-pressed={sharedInit} onClick={() => setSharedInit(true)}>Share the Rosetta arm's setup (recommended)</button>
+                <button type="button" aria-pressed={!sharedInit} onClick={() => setSharedInit(false)}>Run Rosetta setup separately</button>
+              </div>
+              <span className="help">{sharedInit
+                ? "Rosetta's init runs once. Rosetta + Graphify copies that initialized workspace and adds only Graphify, so Graphify is the only difference between the two arms."
+                : 'Each arm runs its own Rosetta init. Rosetta can produce different docs on each run, so differences may come from Rosetta, not Graphify.'}</span>
+            </div>
           )}
         </section>
 

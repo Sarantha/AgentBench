@@ -3,6 +3,7 @@
 // subagents and background calls).
 import { spawn } from 'node:child_process';
 import { killTree, runCmd, which } from '../proc.js';
+import { graphifyInArgs } from '../toolstats.js';
 
 let exePath = null;
 async function exe() {
@@ -35,7 +36,7 @@ function condense(ev) {
   } else if (ev.type === 'assistant') {
     for (const c of ev.message?.content || []) {
       if (c.type === 'text' && c.text.trim()) out.push({ t: 'text', sub, text: c.text });
-      else if (c.type === 'tool_use') out.push({ t: 'tool', sub, name: c.name, text: summarizeToolInput(c.name, c.input) });
+      else if (c.type === 'tool_use') out.push({ t: 'tool', sub, name: c.name, text: summarizeToolInput(c.name, c.input), gfx: graphifyInArgs(c.input) });
     }
   } else if (ev.type === 'user') {
     const content = ev.message?.content;

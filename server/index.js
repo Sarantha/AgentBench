@@ -16,6 +16,7 @@ const DEV = process.argv.includes('--dev');
 const PORT = Number(process.env.PORT || 4317);
 
 loadAll();
+P.backfillToolStats();
 const app = express();
 app.use(express.json({ limit: '5mb' }));
 

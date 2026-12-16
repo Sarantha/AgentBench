@@ -129,7 +129,7 @@ export function HomePage() {
       <div className="page-head">
         <div>
           <h1>Experiments</h1>
-          <p className="sub">Compare a plain coding agent against Rosetta, Graphify and both. Same repository, same features, same hidden tests.</p>
+          <p className="sub">Compare Rosetta alone with Rosetta + Graphify, or add the Baseline and Graphify arms. Same repository, same features, same hidden tests.</p>
         </div>
         <Link to="/new" className="btn primary"><Plus size={16} /> New experiment</Link>
       </div>

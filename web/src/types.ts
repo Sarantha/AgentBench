@@ -28,6 +28,15 @@ export interface Task {
   gates: number; humanWaitMs: number;
   createdAt: string; startedAt: string | null; endedAt: string | null; error: string | null;
   graphifyCost?: { input: number; output: number; costUsd: number };
+  /** How the agent explored the code (init and implementation tasks, set when the task finishes). */
+  toolStats?: ToolStats;
+}
+
+export interface ToolStats {
+  /** Graphify lookups (query, def, callers, outline, …); graphifySub of them inside subagents. */
+  graphify: number; graphifyCalls: number; graphifySub: number;
+  /** Plain file reads and searches (Read/Grep/Glob tools, grep/cat in the shell). */
+  reads: number; toolCalls: number;
 }
 
 export interface DiffStats {
@@ -57,12 +66,16 @@ export interface Feature {
 
 export interface ArmState {
   path: string; baseCommit: string; initTaskId?: string; initCommit?: string; initStats?: DiffStats; initialized?: boolean;
+  /** Both arm with a shared Rosetta setup: the Rosetta init it was copied from. */
+  sharedFrom?: { arm: ArmKey; commit: string; taskId?: string };
 }
 
 export interface Experiment {
   id: string; name: string; sourcePath: string; createdAt: string;
   agent: string; model: string; graphifyInitMode: 'agent' | 'cli'; setupCommand: string;
   maxBudgetUsd: number | null; parallel: boolean; arms: ArmKey[];
+  /** The Both arm copies the Rosetta arm's initialized workspace and adds only Graphify. */
+  sharedRosettaInit?: boolean;
   /** USD per 1M tokens, for agents that report no price (Gemini CLI). */
   prices?: Prices | null;
   prompts: Record<string, string>;

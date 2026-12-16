@@ -1,14 +1,14 @@
 import { useState } from 'react';
 import { Link, NavLink, useNavigate, useParams } from 'react-router-dom';
 import {
-  BarChart3, Boxes, ChevronRight, Download, FileCode2, FlaskConical, Gauge, ListChecks, PlayCircle, Settings, Sparkles, Trash2,
+  AlertTriangle, BarChart3, Boxes, ChevronRight, Download, FileCode2, FlaskConical, Gauge, ListChecks, PlayCircle, Settings, Sparkles, Trash2,
 } from 'lucide-react';
 import { api, useExperiment, useMeta } from '../api';
 import { ArmChip, BarChart, Empty, Kpi, PriceFields, TaskCard, pricesToDraft, useAction, type BarRow, type PriceDraft } from '../components';
 import {
   ARM_BLURB, ARM_LABEL, armSummary, fmtDuration, fmtInt, fmtPct, fmtTokens, harnessOverhead, isActive, tokensOf, addTotals,
   CostUnitContext, LiveUsageContext, costLabel, costUnitFor, costValue, fmtCost, fmtCostNumber, useCostUnit,
-  type ArmSummary,
+  headToHead, sharedSetupStale, type ArmSummary,
 } from '../lib';
 import type { ArmKey, Experiment } from '../types';
 import { FeaturesTab } from './Features';
@@ -104,7 +104,111 @@ function OverviewTab({ exp }: { exp: Experiment }) {
           );
         })}
       </div>
+      <HeadToHeadCard exp={exp} />
       <ComparisonCharts exp={exp} sums={sums} />
+    </div>
+  );
+}
+
+// ---------------- Head-to-head: Rosetta + Graphify vs Rosetta ----------------
+type Tone = 'good' | 'bad' | '';
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+function HeadToHeadCard({ exp }: { exp: Experiment }) {
+  const unit = useCostUnit();
+  const h = headToHead(exp, unit);
+  if (!h) return null;
+  const { rosetta: r, both: b } = h;
+  const cv = (t: ReturnType<typeof addTotals>) => costValue(t, unit);
+  const hasCost = unit !== 'none';
+  const cLabel = costLabel(unit);
+  const fmtC = (n: number) => fmtCostNumber(n, unit);
+  /** Rosetta + Graphify minus Rosetta, with a percentage. Lower is better unless higherBetter. */
+  const delta = (vr: number, vb: number, fmt: (n: number) => string, higherBetter = false): [string, Tone] => {
+    const d = vb - vr;
+    // A difference that rounds to zero in its format (e.g. a few milliseconds) is no change.
+    if (Math.abs(d) < 1e-12 || fmt(Math.abs(d)) === fmt(0)) return ['no change', ''];
+    const pct = vr ? ` (${d > 0 ? '+' : '−'}${Math.abs((d / vr) * 100).toFixed(1)}%)` : '';
+    return [`${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}${pct}`, (d < 0) !== higherBetter ? 'good' : 'bad'];
+  };
+  const totR = addTotals(r.init, h.implR);
+  const totB = addTotals(b.init, h.implB);
+  type Row = { label: string; hint?: string; r: string; b: string; d: [string, Tone] } | { section: string };
+  const costRow = (rt: ReturnType<typeof addTotals>, bt: ReturnType<typeof addTotals>): Row[] =>
+    hasCost ? [{ label: cLabel, r: fmtCost(rt, unit), b: fmtCost(bt, unit), d: delta(cv(rt), cv(bt), fmtC) }] : [];
+  const accDelta: [string, Tone] = h.accR === null || h.accB === null ? ['—', '']
+    : Math.abs(h.accB - h.accR) < 1e-9 ? ['no change', '']
+    : [`${h.accB > h.accR ? '+' : '−'}${(Math.abs(h.accB - h.accR) * 100).toFixed(1)} pts`, h.accB > h.accR ? 'good' : 'bad'];
+  const rows: Row[] = [
+    { section: 'Setup (initialization)' },
+    { label: 'Tokens', r: fmtTokens(tokensOf(r.init)), b: fmtTokens(tokensOf(b.init)), d: delta(tokensOf(r.init), tokensOf(b.init), fmtTokens) },
+    ...costRow(r.init, b.init),
+    { section: `Implementation · ${plural(h.implFeatures, 'feature')} both arms finished` },
+    { label: 'Tokens', r: fmtTokens(tokensOf(h.implR)), b: fmtTokens(tokensOf(h.implB)), d: delta(tokensOf(h.implR), tokensOf(h.implB), fmtTokens) },
+    ...costRow(h.implR, h.implB),
+    { label: 'Agent time', r: fmtDuration(h.implR.durationMs), b: fmtDuration(h.implB.durationMs), d: delta(h.implR.durationMs, h.implB.durationMs, fmtDuration) },
+    ...(h.toolsR || h.toolsB ? [
+      { label: 'Graphify lookups', hint: 'graphify query, def, callers, callees, outline, explain, … run by the agent or its subagents',
+        r: h.toolsR ? fmtInt(h.toolsR.graphify) : '—',
+        b: h.toolsB ? `${fmtInt(h.toolsB.graphify)}${h.toolsB.graphify ? ` in ${plural(h.toolsB.graphifyCalls, 'call')}` : ''}` : '—',
+        d: ['', ''] as [string, Tone] },
+      { label: 'File reads and searches', hint: 'Read, Grep and Glob tool calls, and grep/cat-style shell commands',
+        r: h.toolsR ? fmtInt(h.toolsR.reads) : '—', b: h.toolsB ? fmtInt(h.toolsB.reads) : '—',
+        d: h.toolsR && h.toolsB ? delta(h.toolsR.reads, h.toolsB.reads, fmtInt) : ['', ''] as [string, Tone] },
+    ] : []),
+    { label: 'Fewer tokens on', hint: 'Features where the arm used fewer implementation tokens', r: plural(h.cheaper.rosetta, 'feature'), b: plural(h.cheaper.both, 'feature'), d: ['', ''] },
+    { section: 'Total (setup + those features)' },
+    { label: 'Tokens', r: fmtTokens(tokensOf(totR)), b: fmtTokens(tokensOf(totB)), d: delta(tokensOf(totR), tokensOf(totB), fmtTokens) },
+    ...costRow(totR, totB),
+    { section: `Accuracy · ${plural(h.evalFeatures, 'feature')} both arms were evaluated on` },
+    { label: 'Weighted test score', r: fmtPct(h.accR), b: fmtPct(h.accB), d: accDelta },
+    { label: 'Higher score on', hint: 'Features where the arm scored higher on the hidden tests', r: plural(h.wins.rosetta, 'feature'), b: plural(h.wins.both, 'feature'), d: [h.wins.tie ? `${h.wins.tie} tied` : '', ''] },
+  ];
+  const payback = (n: number | null, what: string) => n === null
+    ? `In ${what}, Graphify's extra setup is not repaid: implementation was not cheaper with Graphify on these features.`
+    : n === 0 ? `In ${what}, Graphify added no setup cost.`
+    : `In ${what}, Graphify's extra setup is repaid after about ${plural(n, 'feature')}, at the average saving per feature so far.`;
+  return (
+    <div className="card">
+      <div className="card-head">
+        <h2>Rosetta + Graphify vs Rosetta</h2>
+        <span className="hint">Difference = Rosetta + Graphify minus Rosetta · green is better</span>
+      </div>
+      {sharedSetupStale(exp) && (
+        <div className="card-pad" style={{ paddingBottom: 0 }}>
+          <div className="callout warn small"><AlertTriangle size={16} aria-hidden />
+            <span>Rosetta was re-initialized after Rosetta + Graphify copied its setup, so the two arms no longer start from the same Rosetta setup. Re-initialize Rosetta + Graphify on the <Link to={`/e/${exp.id}/init`}>Initialize tab</Link>.</span>
+          </div>
+        </div>
+      )}
+      <div className="table-wrap">
+        <table className="data">
+          <thead><tr><th>Metric</th><th className="num"><ArmChip arm="rosetta" short /></th><th className="num"><ArmChip arm="both" short /></th><th className="num">Difference</th></tr></thead>
+          <tbody>
+            {rows.map((row, i) => 'section' in row ? (
+              <tr key={i} className="section"><td colSpan={4}>{row.section}</td></tr>
+            ) : (
+              <tr key={i}>
+                <td title={row.hint}>{row.label}</td>
+                <td className="num">{row.r}</td>
+                <td className="num">{row.b}</td>
+                <td className={`num delta ${row.d[1]}`}>{row.d[0]}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="card-pad small muted stack" style={{ borderTop: '1px solid var(--line)', gap: 4 }}>
+        {exp.sharedRosettaInit
+          ? <span>Both arms share one Rosetta setup. The Rosetta + Graphify setup figure includes that shared setup ({fmtTokens(tokensOf(b.sharedInit || r.init))} tokens), so the setup difference is what Graphify added ({fmtTokens(tokensOf(b.ownInit))} tokens).</span>
+          : <span>Each arm ran its own Rosetta setup, so part of the setup difference may be Rosetta varying between runs rather than Graphify.</span>}
+        {h.implFeatures > 0 && <span>{!hasCost || h.breakEven.cost === h.breakEven.tokens
+          ? payback(h.breakEven.tokens, hasCost ? `tokens and ${cLabel === 'Cost' ? 'cost' : 'AI credits'}` : 'tokens')
+          : `${payback(h.breakEven.tokens, 'tokens')} ${payback(h.breakEven.cost, cLabel === 'Cost' ? 'cost' : 'AI credits')}`}</span>}
+        {h.toolsB && h.implFeatures > 0 && (h.toolsB.graphify === 0
+          ? <span style={{ color: 'var(--warn)' }}>Rosetta + Graphify made no Graphify lookups while implementing, so the graph was not used: any difference in tokens or accuracy comes from something else, most likely run-to-run noise.</span>
+          : <span>Rosetta + Graphify made {plural(h.toolsB.graphify, 'Graphify lookup')} while implementing{h.toolsB.graphifySub ? ` (${fmtInt(h.toolsB.graphifySub)} inside subagents)` : ''}, so the graph was used.</span>)}
+        <span>Implementation and accuracy count only features that both arms completed, so both arms are compared on the same work. Each feature runs once per arm, so small differences can be noise.</span>
+      </div>
     </div>
   );
 }
@@ -157,6 +261,7 @@ function InitTab({ exp }: { exp: Experiment }) {
           <p className="small muted" style={{ marginTop: 4, maxWidth: 760 }}>
             Rosetta runs its <span className="mono">init-workspace-flow</span>. Graphify is installed into the workspace with <span className="mono">--project</span> and builds its knowledge graph.
             The Baseline arm is left untouched. All token usage is measured from the agent's own usage report. Approval gates pause here until you answer.
+            {exp.sharedRosettaInit && <> Rosetta + Graphify shares the Rosetta arm's setup: it waits for Rosetta to finish, copies that workspace, and then adds only Graphify.</>}
           </p>
         </div>
         <button className="btn primary" disabled={!ready || busy || anyRunning || allDone} onClick={() => start()}>
@@ -164,13 +269,19 @@ function InitTab({ exp }: { exp: Experiment }) {
         </button>
       </div>
       {!ready && prep && <TaskCard exp={exp} task={prep} title="Preparing workspaces" />}
+      {sharedSetupStale(exp) && (
+        <div className="callout warn small"><AlertTriangle size={16} aria-hidden />
+          <span>Rosetta was re-initialized after Rosetta + Graphify copied its setup. Re-initialize Rosetta + Graphify so both arms start from the same Rosetta setup. Implementing features in Rosetta + Graphify is blocked until then.</span>
+        </div>
+      )}
       <div className="grid-arms">
         {exp.arms.map((a) => {
           const st = exp.armState[a];
           const task = exp.tasks[st?.initTaskId || ''];
+          const blurb = a === 'both' && exp.sharedRosettaInit ? "Copies the Rosetta arm's initialized workspace, then adds Graphify." : ARM_BLURB[a];
           return (
             <TaskCard key={a} exp={exp} arm={a} task={task}
-              subtitle={st?.initStats ? `${ARM_BLURB[a]} · generated ${st.initStats.filesChanged} files (+${fmtInt(st.initStats.additions)} lines)` : ARM_BLURB[a]}
+              subtitle={st?.initStats ? `${blurb} · ${a === 'both' && exp.sharedRosettaInit ? 'with Rosetta, changed' : 'generated'} ${st.initStats.filesChanged} files (+${fmtInt(st.initStats.additions)} lines)` : blurb}
               emptyText={ready ? 'Ready to initialize.' : 'Waiting for workspaces.'}
               startAction={ready ? <button className="btn sm" disabled={busy} onClick={() => start([a])}><PlayCircle size={13} /> {task ? 'Re-initialize' : 'Initialize'}</button> : undefined}
             />
@@ -249,6 +360,7 @@ function ResultsTab({ exp }: { exp: Experiment }) {
 
   return (
     <div className="stack">
+      <HeadToHeadCard exp={exp} />
       <div className="card">
         <div className="card-head">
           <h2>Arm comparison</h2>
@@ -315,7 +427,7 @@ const PROMPT_FIELDS: { key: string; label: string; help: string }[] = [
   { key: 'implBaseline', label: 'Implementation: Baseline', help: '{{spec}} is replaced with the feature spec.' },
   { key: 'implRosetta', label: 'Implementation: Rosetta', help: 'Uses the Rosetta /coding-flow workflow.' },
   { key: 'implGraphify', label: 'Implementation: Graphify', help: 'Tells the agent to use the knowledge graph.' },
-  { key: 'implBoth', label: 'Implementation: Rosetta + Graphify', help: '' },
+  { key: 'implBoth', label: 'Implementation: Rosetta + Graphify', help: 'Keep it identical to the Rosetta prompt plus one Graphify sentence, so Graphify is the only difference.' },
 ];
 function SettingsTab({ exp }: { exp: Experiment }) {
   const meta = useMeta();
