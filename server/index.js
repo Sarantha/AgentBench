@@ -31,9 +31,9 @@ const h = (fn) => async (req, res) => {
 const exp404 = (id) => { const e = get(id); if (!e) throw new Error('Experiment not found'); return e; };
 
 app.get('/api/events', sseHandler);
-app.get('/api/meta', h(() => ({
+app.get('/api/meta', h(async () => ({
   arms: P.ARMS,
-  agents: describeAdapters().map((a) => ({ ...a, available: true })).concat(plannedAdapters.map((a) => ({ ...a, available: false }))),
+  agents: (await describeAdapters()).map((a) => ({ ...a, available: true })).concat(plannedAdapters.map((a) => ({ ...a, available: false }))),
   formats: { spec: SPEC_FORMAT, tests: TESTS_FORMAT },
   defaultPrompts: DEFAULT_PROMPTS,
   platform: process.platform,
@@ -45,11 +45,17 @@ app.post('/api/prereqs/install', h(async (req) => {
   return { ok: r.code === 0, code: r.code, output: `${r.stdout}\n${r.stderr}`.trim().slice(-6000) };
 }));
 // Saved credentials are only ever returned masked.
-const publicSettings = () => { const s = readSettings(); return { geminiApiKey: maskSecret(s.geminiApiKey) }; };
+const publicSettings = () => { const s = readSettings(); return { geminiApiKey: maskSecret(s.geminiApiKey), ollamaHost: s.ollamaHost || null, ollamaContext: s.ollamaContext || null }; };
 app.get('/api/settings', h(() => publicSettings()));
 app.post('/api/settings', h((req) => {
   const patch = {};
   if ('geminiApiKey' in req.body) patch.geminiApiKey = String(req.body.geminiApiKey || '').trim() || null;
+  if ('ollamaHost' in req.body) patch.ollamaHost = String(req.body.ollamaHost || '').trim() || null;
+  if ('ollamaContext' in req.body) {
+    const n = Math.round(Number(req.body.ollamaContext));
+    if (req.body.ollamaContext && !(n >= 8192 && n <= 1_048_576)) throw new Error('Context length must be between 8192 and 1048576 tokens.');
+    patch.ollamaContext = req.body.ollamaContext ? n : null;
+  }
   writeSettings(patch);
   return publicSettings();
 }));

@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { adapters } from './agents/index.js';
 import { COPILOT_DIR, findCopilot } from './agents/copilot.js';
 import { GEMINI_DIR } from './agents/gemini.js';
+import { ollama, ollamaConfig } from './agents/ollama.js';
 
 export const TOOLS_DIR = path.join(HOME, 'tools');
 export const ROSETTA_DIR = path.join(TOOLS_DIR, 'rosetta');
@@ -192,5 +193,19 @@ export async function install(tool, onLine) {
     fs.mkdirSync(GEMINI_DIR, { recursive: true });
     return runCmd(IS_WIN ? 'npm.cmd' : 'npm', ['install', '--prefix', GEMINI_DIR, '--no-audit', '--no-fund', '@google/gemini-cli@latest'], { onLine, shell: IS_WIN, timeoutMs: 3_600_000 });
   }
+  if (tool === 'ollama-pull') return ollamaPull(ollama.defaultModel);
   return { code: 1, stdout: '', stderr: `Unknown tool ${tool}` };
+}
+
+/** Pulls a model through the Ollama API (no dependency on the ollama CLI being on PATH). */
+async function ollamaPull(model) {
+  const { host } = ollamaConfig();
+  try {
+    const res = await fetch(`${host}/api/pull`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model, stream: false }), signal: AbortSignal.timeout(3_600_000) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || body.error) return { code: 1, stdout: '', stderr: body.error || `Ollama returned HTTP ${res.status}` };
+    return { code: 0, stdout: `Pulled ${model} (${body.status || 'success'}).`, stderr: '' };
+  } catch (e) {
+    return { code: 1, stdout: '', stderr: `Could not reach Ollama at ${host}: ${e.message}` };
+  }
 }

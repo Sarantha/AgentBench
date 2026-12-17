@@ -1,14 +1,15 @@
 import { useState } from 'react';
 import { Link, NavLink, useNavigate, useParams } from 'react-router-dom';
 import {
-  AlertTriangle, BarChart3, Boxes, ChevronRight, Download, FileCode2, FlaskConical, Gauge, ListChecks, PlayCircle, Settings, Sparkles, Trash2,
+  AlertTriangle, BarChart3, Boxes, ChevronRight, Download, FileCode2, FileDown, FlaskConical, Gauge, ListChecks, PlayCircle, Settings, Sparkles, Trash2,
 } from 'lucide-react';
 import { api, useExperiment, useMeta } from '../api';
-import { ArmChip, BarChart, Empty, Kpi, PriceFields, TaskCard, pricesToDraft, useAction, type BarRow, type PriceDraft } from '../components';
+import { ArmChip, BarChart, Empty, Kpi, PriceFields, TaskCard, pricesToDraft, toast, useAction, type BarRow, type PriceDraft } from '../components';
+import { bestIdx, downloadCsv, headToHeadReport, resultRows } from '../report';
 import {
   ARM_BLURB, ARM_LABEL, armSummary, fmtDuration, fmtInt, fmtPct, fmtTokens, harnessOverhead, isActive, tokensOf, addTotals,
-  CostUnitContext, LiveUsageContext, costLabel, costUnitFor, costValue, fmtCost, fmtCostNumber, useCostUnit,
-  headToHead, sharedSetupStale, type ArmSummary,
+  CostUnitContext, LiveUsageContext, costLabel, costUnitFor, costValue, fmtCost, useCostUnit,
+  sharedSetupStale, type ArmSummary,
 } from '../lib';
 import type { ArmKey, Experiment } from '../types';
 import { FeaturesTab } from './Features';
@@ -111,69 +112,18 @@ function OverviewTab({ exp }: { exp: Experiment }) {
 }
 
 // ---------------- Head-to-head: Rosetta + Graphify vs Rosetta ----------------
-type Tone = 'good' | 'bad' | '';
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
 function HeadToHeadCard({ exp }: { exp: Experiment }) {
   const unit = useCostUnit();
-  const h = headToHead(exp, unit);
-  if (!h) return null;
-  const { rosetta: r, both: b } = h;
-  const cv = (t: ReturnType<typeof addTotals>) => costValue(t, unit);
-  const hasCost = unit !== 'none';
-  const cLabel = costLabel(unit);
-  const fmtC = (n: number) => fmtCostNumber(n, unit);
-  /** Rosetta + Graphify minus Rosetta, with a percentage. Lower is better unless higherBetter. */
-  const delta = (vr: number, vb: number, fmt: (n: number) => string, higherBetter = false): [string, Tone] => {
-    const d = vb - vr;
-    // A difference that rounds to zero in its format (e.g. a few milliseconds) is no change.
-    if (Math.abs(d) < 1e-12 || fmt(Math.abs(d)) === fmt(0)) return ['no change', ''];
-    const pct = vr ? ` (${d > 0 ? '+' : '−'}${Math.abs((d / vr) * 100).toFixed(1)}%)` : '';
-    return [`${d > 0 ? '+' : '−'}${fmt(Math.abs(d))}${pct}`, (d < 0) !== higherBetter ? 'good' : 'bad'];
-  };
-  const totR = addTotals(r.init, h.implR);
-  const totB = addTotals(b.init, h.implB);
-  type Row = { label: string; hint?: string; r: string; b: string; d: [string, Tone] } | { section: string };
-  const costRow = (rt: ReturnType<typeof addTotals>, bt: ReturnType<typeof addTotals>): Row[] =>
-    hasCost ? [{ label: cLabel, r: fmtCost(rt, unit), b: fmtCost(bt, unit), d: delta(cv(rt), cv(bt), fmtC) }] : [];
-  const accDelta: [string, Tone] = h.accR === null || h.accB === null ? ['—', '']
-    : Math.abs(h.accB - h.accR) < 1e-9 ? ['no change', '']
-    : [`${h.accB > h.accR ? '+' : '−'}${(Math.abs(h.accB - h.accR) * 100).toFixed(1)} pts`, h.accB > h.accR ? 'good' : 'bad'];
-  const rows: Row[] = [
-    { section: 'Setup (initialization)' },
-    { label: 'Tokens', r: fmtTokens(tokensOf(r.init)), b: fmtTokens(tokensOf(b.init)), d: delta(tokensOf(r.init), tokensOf(b.init), fmtTokens) },
-    ...costRow(r.init, b.init),
-    { section: `Implementation · ${plural(h.implFeatures, 'feature')} both arms finished` },
-    { label: 'Tokens', r: fmtTokens(tokensOf(h.implR)), b: fmtTokens(tokensOf(h.implB)), d: delta(tokensOf(h.implR), tokensOf(h.implB), fmtTokens) },
-    ...costRow(h.implR, h.implB),
-    { label: 'Agent time', r: fmtDuration(h.implR.durationMs), b: fmtDuration(h.implB.durationMs), d: delta(h.implR.durationMs, h.implB.durationMs, fmtDuration) },
-    ...(h.toolsR || h.toolsB ? [
-      { label: 'Graphify lookups', hint: 'graphify query, def, callers, callees, outline, explain, … run by the agent or its subagents',
-        r: h.toolsR ? fmtInt(h.toolsR.graphify) : '—',
-        b: h.toolsB ? `${fmtInt(h.toolsB.graphify)}${h.toolsB.graphify ? ` in ${plural(h.toolsB.graphifyCalls, 'call')}` : ''}` : '—',
-        d: ['', ''] as [string, Tone] },
-      { label: 'File reads and searches', hint: 'Read, Grep and Glob tool calls, and grep/cat-style shell commands',
-        r: h.toolsR ? fmtInt(h.toolsR.reads) : '—', b: h.toolsB ? fmtInt(h.toolsB.reads) : '—',
-        d: h.toolsR && h.toolsB ? delta(h.toolsR.reads, h.toolsB.reads, fmtInt) : ['', ''] as [string, Tone] },
-    ] : []),
-    { label: 'Fewer tokens on', hint: 'Features where the arm used fewer implementation tokens', r: plural(h.cheaper.rosetta, 'feature'), b: plural(h.cheaper.both, 'feature'), d: ['', ''] },
-    { section: 'Total (setup + those features)' },
-    { label: 'Tokens', r: fmtTokens(tokensOf(totR)), b: fmtTokens(tokensOf(totB)), d: delta(tokensOf(totR), tokensOf(totB), fmtTokens) },
-    ...costRow(totR, totB),
-    { section: `Accuracy · ${plural(h.evalFeatures, 'feature')} both arms were evaluated on` },
-    { label: 'Weighted test score', r: fmtPct(h.accR), b: fmtPct(h.accB), d: accDelta },
-    { label: 'Higher score on', hint: 'Features where the arm scored higher on the hidden tests', r: plural(h.wins.rosetta, 'feature'), b: plural(h.wins.both, 'feature'), d: [h.wins.tie ? `${h.wins.tie} tied` : '', ''] },
-  ];
-  const payback = (n: number | null, what: string) => n === null
-    ? `In ${what}, Graphify's extra setup is not repaid: implementation was not cheaper with Graphify on these features.`
-    : n === 0 ? `In ${what}, Graphify added no setup cost.`
-    : `In ${what}, Graphify's extra setup is repaid after about ${plural(n, 'feature')}, at the average saving per feature so far.`;
+  const rep = headToHeadReport(exp, unit);
+  if (!rep) return null;
+  const { h, rows, notes } = rep;
   return (
     <div className="card">
       <div className="card-head">
         <h2>Rosetta + Graphify vs Rosetta</h2>
         <span className="hint">Difference = Rosetta + Graphify minus Rosetta · green is better</span>
       </div>
-      {sharedSetupStale(exp) && (
+      {rep.staleSetup && (
         <div className="card-pad" style={{ paddingBottom: 0 }}>
           <div className="callout warn small"><AlertTriangle size={16} aria-hidden />
             <span>Rosetta was re-initialized after Rosetta + Graphify copied its setup, so the two arms no longer start from the same Rosetta setup. Re-initialize Rosetta + Graphify on the <Link to={`/e/${exp.id}/init`}>Initialize tab</Link>.</span>
@@ -205,16 +155,7 @@ function HeadToHeadCard({ exp }: { exp: Experiment }) {
         </table>
       </div>
       <div className="card-pad small muted stack" style={{ borderTop: '1px solid var(--line)', gap: 4 }}>
-        {exp.sharedRosettaInit
-          ? <span>Both arms share one Rosetta setup. The Rosetta + Graphify setup figure includes that shared setup ({fmtTokens(tokensOf(b.sharedInit || r.init))} tokens), so the setup difference is what Graphify added ({fmtTokens(tokensOf(b.ownInit))} tokens).</span>
-          : <span>Each arm ran its own Rosetta setup, so part of the setup difference may be Rosetta varying between runs rather than Graphify.</span>}
-        {h.implFeatures > 0 && <span>{!hasCost || h.breakEven.cost === h.breakEven.tokens
-          ? payback(h.breakEven.tokens, hasCost ? `tokens and ${cLabel === 'Cost' ? 'cost' : 'AI credits'}` : 'tokens')
-          : `${payback(h.breakEven.tokens, 'tokens')} ${payback(h.breakEven.cost, cLabel === 'Cost' ? 'cost' : 'AI credits')}`}</span>}
-        {h.toolsB && h.implFeatures > 0 && (h.toolsB.graphify === 0
-          ? <span style={{ color: 'var(--warn)' }}>Rosetta + Graphify made no Graphify lookups while implementing, so the graph was not used: any difference in tokens or accuracy comes from something else, most likely run-to-run noise.</span>
-          : <span>Rosetta + Graphify made {plural(h.toolsB.graphify, 'Graphify lookup')} while implementing{h.toolsB.graphifySub ? ` (${fmtInt(h.toolsB.graphifySub)} inside subagents)` : ''}, so the graph was used.</span>)}
-        <span>Implementation and accuracy count only features that both arms completed, so both arms are compared on the same work. Each feature runs once per arm, so small differences can be noise.</span>
+        {notes.map((n, i) => <span key={i} style={n.warn ? { color: 'var(--warn)' } : undefined}>{n.text}</span>)}
       </div>
     </div>
   );
@@ -300,69 +241,23 @@ function InitTab({ exp }: { exp: Experiment }) {
 }
 
 // ---------------- Results ----------------
-type Better = 'low' | 'high' | null;
 function ResultsTab({ exp }: { exp: Experiment }) {
   const sums = exp.arms.map((a) => armSummary(exp, a));
   const overhead = harnessOverhead(exp);
-  const tot = (s: ArmSummary) => addTotals(s.init, s.impl);
-  const perPass = (s: ArmSummary, v: number) => (s.passed ? v / s.passed : null);
   const unit = useCostUnit();
-  const cv = (t: ReturnType<typeof addTotals>) => costValue(t, unit);
-  const fmtC = (n: number) => fmtCostNumber(n, unit);
-  const cLabel = costLabel(unit);
-  const rows: { section?: string; label?: string; better?: Better; vals?: (number | null)[]; fmt?: (n: number) => string }[] = [
-    { section: 'Initialization' },
-    { label: 'Tokens', better: 'low', vals: sums.map((s) => tokensOf(s.init)), fmt: fmtTokens },
-    { label: cLabel, better: 'low', vals: sums.map((s) => cv(s.init)), fmt: fmtC },
-    { label: 'Agent time', better: 'low', vals: sums.map((s) => s.init.durationMs), fmt: fmtDuration },
-    { label: 'Files generated', better: null, vals: exp.arms.map((a) => exp.armState[a]?.initStats?.filesChanged ?? null), fmt: fmtInt },
-    { section: 'Implementation (all features)' },
-    { label: 'Tokens', better: 'low', vals: sums.map((s) => tokensOf(s.impl)), fmt: fmtTokens },
-    { label: '· input', better: 'low', vals: sums.map((s) => s.impl.input), fmt: fmtTokens },
-    { label: '· output', better: 'low', vals: sums.map((s) => s.impl.output), fmt: fmtTokens },
-    { label: '· cache write', better: 'low', vals: sums.map((s) => s.impl.cacheWrite), fmt: fmtTokens },
-    { label: '· cache read', better: 'low', vals: sums.map((s) => s.impl.cacheRead), fmt: fmtTokens },
-    { label: cLabel, better: 'low', vals: sums.map((s) => cv(s.impl)), fmt: fmtC },
-    { label: 'Agent time', better: 'low', vals: sums.map((s) => s.impl.durationMs), fmt: fmtDuration },
-    { label: 'Agent turns', better: 'low', vals: sums.map((s) => s.impl.turns), fmt: fmtInt },
-    { label: 'Human gates (all phases)', better: 'low', vals: sums.map((s) => s.gates), fmt: fmtInt },
-    { label: 'Human wait time', better: 'low', vals: sums.map((s) => s.humanWaitMs), fmt: fmtDuration },
-    { label: 'Files changed', better: null, vals: sums.map((s) => s.filesChanged), fmt: fmtInt },
-    { label: 'Lines added / removed', better: null, vals: sums.map((s) => s.additions + s.deletions), fmt: (n) => fmtInt(n) },
-    { section: 'Accuracy' },
-    { label: 'Weighted test score', better: 'high', vals: sums.map((s) => s.accuracy), fmt: (n) => fmtPct(n) },
-    { label: 'Cases passed', better: 'high', vals: sums.map((s) => (s.total ? s.passed : null)), fmt: fmtInt },
-    { label: 'Tokens per passed case', better: 'low', vals: sums.map((s) => perPass(s, tokensOf(tot(s)))), fmt: fmtTokens },
-    { label: `${cLabel} per passed case`, better: 'low', vals: sums.map((s) => perPass(s, cv(tot(s)))), fmt: fmtC },
-    { section: 'Total (init + implementation)' },
-    { label: 'Tokens', better: 'low', vals: sums.map((s) => tokensOf(tot(s))), fmt: fmtTokens },
-    { label: cLabel, better: 'low', vals: sums.map((s) => cv(tot(s))), fmt: fmtC },
-    { section: 'Evaluation overhead (not attributed to arms)' },
-    { label: 'LLM-judge tokens', better: null, vals: sums.map((s) => tokensOf(s.judge)), fmt: fmtTokens },
-  ];
-  const bestIdx = (vals: (number | null)[], better: Better) => {
-    if (!better) return -1;
-    const v = vals.map((x, i) => [x, i] as const).filter(([x]) => x !== null && !(better === 'low' && x === 0)) as [number, number][];
-    if (v.length < 2) return -1;
-    return v.sort((a, b) => (better === 'low' ? a[0] - b[0] : b[0] - a[0]))[0][1];
-  };
-
-  const csv = () => {
-    const lines = [['metric', ...exp.arms.map((a) => ARM_LABEL[a])].join(',')];
-    let section = '';
-    for (const r of rows) {
-      if (r.section) { section = r.section; continue; }
-      lines.push([`"${section} – ${r.label}"`, ...r.vals!.map((v) => (v === null ? '' : String(v)))].join(','));
+  const rows = resultRows(exp, unit, sums);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const pdf = async () => {
+    setPdfBusy(true);
+    try {
+      // Loaded on demand: the PDF library is only needed when someone exports a report.
+      const { downloadPdf } = await import('../pdf');
+      await downloadPdf(exp, unit);
+    } catch (e) {
+      toast(`Could not create the PDF: ${(e as Error).message}`, 'error');
+    } finally {
+      setPdfBusy(false);
     }
-    for (const f of exp.features) {
-      lines.push([`"${f.id} accuracy"`, ...exp.arms.map((a) => f.results[a]?.score ?? '')].join(','));
-      lines.push([`"${f.id} tokens"`, ...exp.arms.map((a) => { const t = exp.tasks[f.implTasks[a] || '']; return t ? tokensOf(t.totals) : ''; })].join(','));
-    }
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${exp.name.replace(/[^\w.-]+/g, '_')}-agentbench.csv`;
-    a.click();
   };
 
   return (
@@ -373,7 +268,8 @@ function ResultsTab({ exp }: { exp: Experiment }) {
           <h2>Arm comparison</h2>
           <div className="row">
             <span className="hint">Green marks the best value in each row</span>
-            <button className="btn sm" onClick={csv}><Download size={13} /> CSV</button>
+            <button className="btn sm" onClick={() => downloadCsv(exp, unit)}><Download size={13} /> CSV</button>
+            <button className="btn sm" onClick={pdf} disabled={pdfBusy}><FileDown size={13} /> {pdfBusy ? 'Creating PDF…' : 'PDF report'}</button>
           </div>
         </div>
         <div className="table-wrap">
@@ -459,7 +355,7 @@ function SettingsTab({ exp }: { exp: Experiment }) {
             ? <div className="field"><span className="label">Budget cap</span><span className="help">Copilot meters AI credits, not dollars, so AgentBench sets no per-session cap. Watch usage on the Initialize and Features tabs.</span></div>
             : <div className="field"><label htmlFor="b">Budget cap per agent session (USD)</label><input id="b" className="input code" type="number" min="0" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="no cap" /></div>}
         </div>
-        {userPriced && <PriceFields value={prices} onChange={setPrices} />}
+        {userPriced && <PriceFields value={prices} onChange={setPrices} agent={exp.agent} />}
       </div>
       <div className="card card-pad stack">
         <div>

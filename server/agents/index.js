@@ -8,8 +8,9 @@
 import { claudeCode } from './claudeCode.js';
 import { copilot } from './copilot.js';
 import { gemini } from './gemini.js';
+import { ollama } from './ollama.js';
 
-export const adapters = { [claudeCode.id]: claudeCode, [copilot.id]: copilot, [gemini.id]: gemini };
+export const adapters = { [claudeCode.id]: claudeCode, [copilot.id]: copilot, [gemini.id]: gemini, [ollama.id]: ollama };
 
 // Shown in the UI so users know what is coming; not selectable until implemented.
 export const plannedAdapters = [
@@ -23,10 +24,13 @@ export function getAdapter(id) {
   return a;
 }
 
-/** Public, serializable description of each adapter for the UI. */
-export function describeAdapters() {
-  return Object.values(adapters).map((a) => ({
+/**
+ * Public, serializable description of each adapter for the UI. Adapters with listModels()
+ * (Ollama) report the models installed on this machine.
+ */
+export async function describeAdapters() {
+  return Promise.all(Object.values(adapters).map(async (a) => ({
     id: a.id, name: a.name, costUnit: a.costUnit, userPriced: !!a.userPriced, liveUsage: a.liveUsage !== false,
-    models: a.models, defaultModel: a.defaultModel, modelHint: a.modelHint,
-  }));
+    models: (a.listModels ? await a.listModels().catch(() => null) : null) || a.models, defaultModel: a.defaultModel, modelHint: a.modelHint,
+  })));
 }

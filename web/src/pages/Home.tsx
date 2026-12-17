@@ -14,6 +14,7 @@ const TOOLS: { key: string; name: string; what: string; install?: string; instal
   { key: 'claude-code', name: 'Claude Code', what: 'Coding agent (headless, stream-json token reporting)' },
   { key: 'github-copilot', name: 'GitHub Copilot CLI', what: 'Coding agent. Installed into AgentBench’s tools folder, not globally.', install: 'copilot', installLabel: 'Install / update' },
   { key: 'gemini', name: 'Gemini CLI', what: 'Coding agent. Uses a Gemini API key. Installed into AgentBench’s tools folder, not globally.', install: 'gemini', installLabel: 'Install / update' },
+  { key: 'ollama', name: 'Ollama', what: 'Runs a local model (for example qwen3.5:4b) through Claude Code. Install Ollama from ollama.com.', install: 'ollama-pull', installLabel: 'Pull qwen3.5:4b' },
   { key: 'git', name: 'Git', what: 'Workspace isolation and diffs' },
   { key: 'rosetta', name: 'Rosetta plugin', what: 'Cloned into AgentBench and loaded per arm with --plugin-dir', install: 'rosetta', installLabel: 'Clone / update' },
   { key: 'uv', name: 'uv', what: 'Python tool installer used for Graphify', install: 'uv', installLabel: 'Install' },
@@ -44,9 +45,12 @@ export function PrereqPanel() {
           <tbody>
             {TOOLS.map((t) => {
               const s = p?.[t.key];
-              const optional = t.key === 'github-copilot' || t.key === 'gemini';
+              const optional = t.key === 'github-copilot' || t.key === 'gemini' || t.key === 'ollama';
               const signedOut = s?.ok && s.loggedIn === false;
               const noKey = s?.ok && s.keySet === false;
+              const noModels = s?.ok && s.noModels === true;
+              // The pull button only makes sense when Ollama runs and the default model is missing.
+              const showInstall = t.install && (t.key !== 'ollama' || (s?.ok && !s.models?.includes('qwen3.5:4b')));
               return (
                 <tr key={t.key}>
                   <td style={{ width: 170, fontWeight: 600 }}>{t.name}</td>
@@ -54,6 +58,7 @@ export function PrereqPanel() {
                     {!p ? <StatusPill status="queued" />
                       : signedOut ? <span className="pill warn">Not signed in</span>
                       : noKey ? <span className="pill warn">No API key</span>
+                      : noModels ? <span className="pill warn">No models</span>
                       : s?.ok ? <span className="pill ok">Ready</span>
                       : optional ? <span className="pill idle">Optional</span>
                       : <span className="pill fail">Missing</span>}
@@ -61,12 +66,13 @@ export function PrereqPanel() {
                   <td className="small muted">
                     {s?.ok ? <span className="mono">{s.version || s.path}{s.tokenEnv ? ` · signed in via ${s.tokenEnv}` : ''}{s.keySource && s.keySource !== 'settings' ? ` · API key from ${s.keySource}` : ''}</span> : (s?.error || t.what)}
                     {t.key === 'gemini' && s?.ok && (!s.keySource || s.keySource === 'settings') && <GeminiKey onSaved={refresh} />}
+                    {t.key === 'ollama' && p && <OllamaSettings status={s} onSaved={refresh} />}
                     {signedOut && <div>Sign in once with your GitHub account that has Copilot, or set COPILOT_GITHUB_TOKEN before starting AgentBench.</div>}
                   </td>
                   <td style={{ textAlign: 'right' }}>
                     <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
                       {signedOut && <button className="btn sm primary" disabled={busy} onClick={() => install('copilot-login')}><LogIn size={13} /> Sign in</button>}
-                      {t.install && (
+                      {showInstall && (
                         <button className="btn sm" disabled={busy} onClick={() => install(t.install!)}><Download size={13} /> {t.installLabel}</button>
                       )}
                     </div>
@@ -86,6 +92,46 @@ export function PrereqPanel() {
         </div>
       ) : null}
     </div>
+  );
+}
+
+/** Ollama address and the context window AgentBench gives local models (data/settings.json). */
+function OllamaSettings({ status, onSaved }: { status: any; onSaved: () => void }) {
+  const [host, setHost] = useState('');
+  const [ctx, setCtx] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [busy, run] = useAction();
+  const load = () => api<{ ollamaHost: string | null; ollamaContext: number | null }>('GET', '/api/settings')
+    .then((r) => { setHost(r.ollamaHost || ''); setCtx(r.ollamaContext ? String(r.ollamaContext) : ''); });
+  useEffect(() => { load(); }, []);
+  const save = () => run(async () => {
+    await api('POST', '/api/settings', { ollamaHost: host.trim(), ollamaContext: ctx.trim() ? Number(ctx) : null });
+    setEditing(false); onSaved();
+  }, 'Ollama settings saved');
+  if (!editing) {
+    return (
+      <div className="row" style={{ gap: 8, marginTop: 6, flexWrap: 'wrap' }}>
+        <span className="mono">Context {Math.round((status?.context || 65536) / 1024)}k tokens{status?.ok ? '' : ` · ${status?.host || 'http://localhost:11434'}`}</span>
+        <button className="btn sm ghost" onClick={() => setEditing(true)}>Change</button>
+      </div>
+    );
+  }
+  return (
+    <form className="row" style={{ gap: 8, marginTop: 6, flexWrap: 'wrap', alignItems: 'flex-end' }} onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <div className="field" style={{ flex: '2 1 200px', minWidth: 0 }}>
+        <label htmlFor="ollama-host">Ollama address</label>
+        <input id="ollama-host" className="input code" value={host} onChange={(e) => setHost(e.target.value)} placeholder="http://localhost:11434" />
+      </div>
+      <div className="field" style={{ flex: '1 1 120px', minWidth: 0 }}>
+        <label htmlFor="ollama-ctx">Context (tokens)</label>
+        <input id="ollama-ctx" className="input code" type="number" min={8192} step={1024} value={ctx} onChange={(e) => setCtx(e.target.value)} placeholder="65536" />
+      </div>
+      <button className="btn sm primary" type="submit" disabled={busy}>Save</button>
+      <button className="btn sm ghost" type="button" onClick={() => { setEditing(false); load(); }}>Cancel</button>
+      <span className="help" style={{ flexBasis: '100%' }}>
+        Claude Code's system prompt and tools alone need about 20k tokens, and Rosetta adds more, so keep at least 32k. A larger context needs more GPU memory.
+      </span>
+    </form>
   );
 }
 

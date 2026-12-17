@@ -105,7 +105,9 @@ export const claudeCode = {
     if (o.maxBudgetUsd) args.push('--max-budget-usd', String(o.maxBudgetUsd));
 
     const started = Date.now();
-    const child = spawn(await exe(), args, { cwd: o.cwd, env: { ...process.env, ...(o.env || {}) }, windowsHide: true });
+    // o.env, when given, is the complete environment (the pipeline and the Ollama adapter build
+    // it from process.env), so variables removed from it stay removed.
+    const child = spawn(await exe(), args, { cwd: o.cwd, env: o.env || process.env, windowsHide: true });
     const onAbort = () => killTree(child);
     o.signal?.addEventListener('abort', onAbort);
 

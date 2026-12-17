@@ -42,14 +42,16 @@ export function NewExperimentPage() {
   const models = agentInfo?.models?.length ? agentInfo.models : ['sonnet', 'opus', 'haiku'];
   const isCopilot = agent === 'github-copilot';
   const isGemini = agent === 'gemini';
-  const noBudgetCap = isCopilot || isGemini;
+  const isOllama = agent === 'ollama';
+  const noBudgetCap = isCopilot || isGemini || isOllama;
   const pickAgent = (id: string) => {
     setAgent(id);
     const info = meta?.agents.find((a) => a.id === id);
     setModel(info?.defaultModel || info?.models?.[0] || 'sonnet');
     setCustomModel('');
     // Free-tier Gemini API keys have low rate limits; parallel arms would throttle each other.
-    if (id === 'gemini') setParallel(false);
+    // A local model on one GPU runs arms one after another anyway; parallel would only skew agent time.
+    if (id === 'gemini' || id === 'ollama') setParallel(false);
   };
 
   const toggle = (a: ArmKey) => setArms((s) => (s.includes(a) ? s.filter((x) => x !== a) : [...s, a]));
@@ -137,7 +139,9 @@ export function NewExperimentPage() {
                   ? 'Rosetta arms load Rosetta’s Copilot plugin. Graphify arms get its Copilot skill in .github/skills. Usage is reported in AI credits.'
                   : isGemini
                     ? 'Uses your Gemini API key. Rosetta arms load Rosetta as a Gemini extension. Graphify arms get its Gemini skill, GEMINI.md and hook. Each run uses its own Gemini home, so your ~/.gemini is never loaded.'
-                    : 'Adapters are pluggable. See server/agents/index.js.'}
+                    : isOllama
+                      ? 'Claude Code runs a local Ollama model, so Rosetta and Graphify are installed exactly as for Claude Code. Free, and nothing leaves this computer. Small models follow long Rosetta workflows less reliably.'
+                      : 'Adapters are pluggable. See server/agents/index.js.'}
               </span>
             </div>
             <div className="field">
@@ -148,7 +152,7 @@ export function NewExperimentPage() {
                 </div>
                 <input className="input code" style={{ flex: 1, minWidth: 140 }} value={customModel} onChange={(e) => setCustomModel(e.target.value)} placeholder="or model id" aria-label="Custom model id" />
               </div>
-              <span className="help">{agentInfo?.modelHint || 'Every arm uses the same model.'}{isCopilot ? ' Pick one fixed model for a fair comparison; Auto may route arms to different models.' : ''}{isGemini ? ' Gemini CLI may still use other models for its own subagents; the Log shows which.' : ''}</span>
+              <span className="help">{agentInfo?.modelHint || 'Every arm uses the same model.'}{isCopilot ? ' Pick one fixed model for a fair comparison; Auto may route arms to different models.' : ''}{isGemini ? ' Gemini CLI may still use other models for its own subagents; the Log shows which.' : ''}{isOllama ? ' Subagents use the same model.' : ''}</span>
             </div>
             {usesGraphify && (
               <div className="field">
@@ -166,7 +170,7 @@ export function NewExperimentPage() {
                 <button type="button" aria-pressed={parallel} onClick={() => setParallel(true)}>In parallel</button>
                 <button type="button" aria-pressed={!parallel} onClick={() => setParallel(false)}>One at a time</button>
               </div>
-              <span className="help">Parallel is faster. One at a time avoids rate-limit interference between arms{isGemini ? ', and is safer on a free-tier Gemini key' : ''}.</span>
+              <span className="help">Parallel is faster. One at a time avoids rate-limit interference between arms{isGemini ? ', and is safer on a free-tier Gemini key' : ''}{isOllama ? '. With a local model, parallel arms share one GPU and slow each other down' : ''}.</span>
             </div>
             <div className="field">
               <label htmlFor="setup">Setup command (optional)</label>
@@ -181,7 +185,7 @@ export function NewExperimentPage() {
               </div>
             )}
           </div>
-          {agentInfo?.userPriced && <PriceFields value={prices} onChange={setPrices} />}
+          {agentInfo?.userPriced && <PriceFields value={prices} onChange={setPrices} agent={agent} />}
         </section>
 
         <div className="row" style={{ justifyContent: 'flex-end' }}>

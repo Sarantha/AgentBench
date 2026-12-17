@@ -417,7 +417,7 @@ export type PriceDraft = { input: string; cachedInput: string; output: string };
 export const pricesToDraft = (p?: Prices | null): PriceDraft => ({
   input: p?.input != null ? String(p.input) : '', cachedInput: p?.cachedInput != null ? String(p.cachedInput) : '', output: p?.output != null ? String(p.output) : '',
 });
-export function PriceFields({ value, onChange }: { value: PriceDraft; onChange: (v: PriceDraft) => void }) {
+export function PriceFields({ value, onChange, agent }: { value: PriceDraft; onChange: (v: PriceDraft) => void; agent?: string }) {
   const field = (key: keyof PriceDraft, label: string) => (
     <div className="field" style={{ flex: '1 1 150px' }}>
       <label htmlFor={'price-' + key}>{label}</label>
@@ -433,11 +433,15 @@ export function PriceFields({ value, onChange }: { value: PriceDraft; onChange: 
         {field('cachedInput', 'Cached input')}
         {field('output', 'Output (incl. thinking)')}
       </div>
-      <span className="help">
+      {agent === 'ollama' ? (
+        <span className="help">
+          A local model costs nothing per token, so leave these empty to compare tokens and time only. Enter a hosted model's prices to estimate what the same runs would cost there.
+        </span>
+      ) : <span className="help">
         Gemini CLI reports tokens but no price. Copy your model's prices from{' '}
         <a href="https://ai.google.dev/gemini-api/docs/pricing" target="_blank" rel="noreferrer">ai.google.dev/gemini-api/docs/pricing</a>{' '}
         to see estimated dollars. Leave empty on the free tier. You can change them later; past runs are re-priced.
-      </span>
+      </span>}
     </div>
   );
 }

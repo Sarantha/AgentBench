@@ -16,6 +16,7 @@ Open the **Overview** page. Under **Toolchain**, install the tools the arms need
 |---|---|---|
 | Claude Code | The coding agent. It uses your existing login. | (already installed) |
 | GitHub Copilot CLI / Gemini CLI | Optional coding agents (see below). | Install / update |
+| Ollama | Optional: runs a local model through Claude Code (see below). | Pull qwen3.5:4b |
 | Rosetta plugin | Cloned to `data/tools/rosetta` and loaded with `--plugin-dir` **only** in the Rosetta and Both arms. | Clone / update |
 | uv + Graphify | `uv tool install graphifyy`. Installed into the Graphify and Both workspaces with `graphify install --project`. | Install |
 
@@ -117,9 +118,23 @@ How it runs: `gemini -p "" --output-format stream-json --approval-mode yolo --sk
 
 **Usage numbers:** the token boxes come from the per-model stats in Gemini CLI's final `result` event, subagents included. Input is fresh prompt tokens, Cache read is Gemini's cached tokens, Output includes thinking tokens, and Cache write is always 0 (Gemini has no cache-write charge). Usage arrives when a session ends, so there are no live counters. There is no per-session budget cap.
 
+## Using a local Ollama model (for example qwen3.5:4b)
+
+Pick **Ollama (local model, via Claude Code)** as the coding agent. Claude Code runs the session, but talks to [Ollama](https://ollama.com)'s Anthropic-compatible API on this computer instead of Anthropic. Nothing leaves the machine and there is no token cost.
+
+1. **Install Ollama** from ollama.com and start it. Claude Code must be installed too.
+2. **Pull a model:** `ollama pull qwen3.5:4b`, or click **Pull qwen3.5:4b** in the Ollama row on the Overview page. The model picker on the New experiment form lists every model Ollama has. The model must support tool calling.
+3. **Settings (optional):** in the Ollama row, click **Change** to set the Ollama address (default `http://localhost:11434`, or `OLLAMA_HOST`) and the context window (default 65536 tokens). Claude Code's system prompt and tools alone need about 20k tokens, and Rosetta adds more, so keep at least 32k. A larger context needs more GPU memory.
+
+How it runs: the same `claude -p … --output-format stream-json` command as the Claude Code agent, with `ANTHROPIC_BASE_URL` set to Ollama, a dummy `ANTHROPIC_AUTH_TOKEN`, and your Anthropic API key and sign-in token removed from the environment. Every model alias (opus, sonnet, haiku, and the subagent model) maps to the local model, so subagents never call Anthropic. The Anthropic API cannot ask Ollama for a larger context per request, so AgentBench creates a derived model, for example `agentbench-qwen3.5-4b-64k`, with `num_ctx` set. It shares the base model's weights, so it uses no extra disk. Claude Code is told to compact the conversation at about 80% of that window (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`).
+
+The arms are wired exactly as for Claude Code: Rosetta arms load `plugins/rosetta-claude`, and Graphify arms run `graphify install --project`. Live token counters work. Cost columns show `—` unless you enter token prices, for example a hosted model's prices to estimate what the same runs would cost there. There is no budget cap. New Ollama experiments run arms one at a time by default, because parallel arms share one GPU and would skew agent time.
+
+**Small models:** a 4B model follows long Rosetta workflows and approval gates less reliably than a hosted model, and it is slower on a laptop GPU. Expect more failed or partial runs. Compare arms within the same model, not across models.
+
 ## Adding another coding agent
 
-Agents are adapters. Implement `{ id, name, rosettaPlugin, graphifyPlatform, costUnit, models, detect(), run(opts) }` the way [server/agents/claudeCode.js](server/agents/claudeCode.js), [server/agents/copilot.js](server/agents/copilot.js) and [server/agents/gemini.js](server/agents/gemini.js) do, and register it in [server/agents/index.js](server/agents/index.js). Codex and Cursor already appear in the UI as planned adapters.
+Agents are adapters. Implement `{ id, name, rosettaPlugin, graphifyPlatform, costUnit, models, detect(), run(opts) }` the way [server/agents/claudeCode.js](server/agents/claudeCode.js), [server/agents/copilot.js](server/agents/copilot.js) [server/agents/gemini.js](server/agents/gemini.js) and [server/agents/ollama.js](server/agents/ollama.js) do, and register it in [server/agents/index.js](server/agents/index.js). Codex and Cursor already appear in the UI as planned adapters.
 
 ## Notes
 
