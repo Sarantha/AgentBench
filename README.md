@@ -16,7 +16,7 @@ Open the **Overview** page. Under **Toolchain**, install the tools the arms need
 |---|---|---|
 | Claude Code | The coding agent. It uses your existing login. | (already installed) |
 | GitHub Copilot CLI / Gemini CLI | Optional coding agents (see below). | Install / update |
-| Ollama | Optional: runs a local model through Claude Code (see below). | Pull qwen3.5:4b |
+| Ollama | Optional: runs a local model with the built-in agent, no other agent needed (see below). | Pull qwen3.5:4b |
 | Rosetta plugin | Cloned to `data/tools/rosetta` and loaded with `--plugin-dir` **only** in the Rosetta and Both arms. | Clone / update |
 | uv + Graphify | `uv tool install graphifyy`. Installed into the Graphify and Both workspaces with `graphify install --project`. | Install |
 
@@ -120,15 +120,27 @@ How it runs: `gemini -p "" --output-format stream-json --approval-mode yolo --sk
 
 ## Using a local Ollama model (for example qwen3.5:4b)
 
-Pick **Ollama (local model, via Claude Code)** as the coding agent. Claude Code runs the session, but talks to [Ollama](https://ollama.com)'s Anthropic-compatible API on this computer instead of Anthropic. Nothing leaves the machine and there is no token cost.
+Pick **Ollama (local model, built-in agent)** as the coding agent. AgentBench then runs its own coding agent against [Ollama](https://ollama.com) on this computer. **No other agent is needed**: Claude Code, Copilot CLI and Gemini CLI can all be missing. Nothing leaves the machine, and there is no token cost.
 
-1. **Install Ollama** from ollama.com and start it. Claude Code must be installed too.
-2. **Pull a model:** `ollama pull qwen3.5:4b`, or click **Pull qwen3.5:4b** in the Ollama row on the Overview page. The model picker on the New experiment form lists every model Ollama has. The model must support tool calling.
-3. **Settings (optional):** in the Ollama row, click **Change** to set the Ollama address (default `http://localhost:11434`, or `OLLAMA_HOST`) and the context window (default 65536 tokens). Claude Code's system prompt and tools alone need about 20k tokens, and Rosetta adds more, so keep at least 32k. A larger context needs more GPU memory.
+1. **Install Ollama** from ollama.com and start it.
+2. **Pull a model:** `ollama pull qwen3.5:4b`, or click **Pull qwen3.5:4b** in the Ollama row on the Overview page. The New experiment form lists every model Ollama has. The model must support tool calling.
+3. **Settings (optional):** in the Ollama row, click **Change** to set the Ollama address (default `http://localhost:11434`, or `OLLAMA_HOST`) and the context window (default 65536 tokens). Rosetta's rules and workflows need about 10-20k tokens before any code is read, so keep at least 32k. A larger context needs more GPU memory.
 
-How it runs: the same `claude -p … --output-format stream-json` command as the Claude Code agent, with `ANTHROPIC_BASE_URL` set to Ollama, a dummy `ANTHROPIC_AUTH_TOKEN`, and your Anthropic API key and sign-in token removed from the environment. Every model alias (opus, sonnet, haiku, and the subagent model) maps to the local model, so subagents never call Anthropic. The Anthropic API cannot ask Ollama for a larger context per request, so AgentBench creates a derived model, for example `agentbench-qwen3.5-4b-64k`, with `num_ctx` set. It shares the base model's weights, so it uses no extra disk. Claude Code is told to compact the conversation at about 80% of that window (`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`).
+**The built-in agent** ([server/agents/ollama.js](server/agents/ollama.js), [server/agents/localTools.js](server/agents/localTools.js)) calls Ollama's `/api/chat` with tool calling and repeats until the model answers without calling a tool. Its tools are `read_file`, `write_file`, `edit_file`, `list_dir`, `glob`, `grep`, `bash`, `skill`, `task` (subagent) and `todo_write`.
+- **Shell:** `bash` runs Git Bash on Windows (it comes with Git, which AgentBench needs), or PowerShell if Git Bash is not found. Set `AGENTBENCH_BASH` to use another bash.
+- **Writes:** files can only be written inside the arm's workspace.
+- **Read-only helpers** (spec, tests, judge) get no write, edit, shell or subagent tools.
+- **Sessions** are saved in `data/tools/ollama-sessions`, so answering an approval gate continues the same conversation.
+- **Context:** when the conversation nears the context window, older tool output is shortened first, then the oldest messages are dropped. The system prompt and the task are always kept.
 
-The arms are wired exactly as for Claude Code: Rosetta arms load `plugins/rosetta-claude`, and Graphify arms run `graphify install --project`. Live token counters work. Cost columns show `—` unless you enter token prices, for example a hosted model's prices to estimate what the same runs would cost there. There is no budget cap. New Ollama experiments run arms one at a time by default, because parallel arms share one GPU and would skew agent time.
+How the arms are wired:
+
+| Arm | What the built-in agent gets |
+|---|---|
+| Rosetta | Reads the Rosetta plugin files (`plugins/rosetta-claude`) directly. The always-on rules go into the system prompt. Skills and workflows load with the `skill` tool, and Rosetta's agents run as subagents with the `task` tool. A prompt such as `/coding-flow …` is expanded to the workflow's text. |
+| Graphify | `graphify install --project` writes `CLAUDE.md` and `.claude/skills/graphify`. The agent reads `CLAUDE.md` and `AGENTS.md` as project instructions and finds the project skill, so `/graphify .` works. Graphify commands run through `bash`. Graphify's Claude Code hook does not apply. |
+
+**Usage numbers:** input is Ollama's `prompt_eval_count` (the prompt tokens it processed) and output is `eval_count` (generated tokens, thinking included), summed over every request, subagents included. Ollama does not report prompt-cache reuse, so the cache columns are 0. Live counters update after each model turn. Cost columns show `—` unless you enter token prices, for example a hosted model's prices to estimate what the same runs would cost there. There is no budget cap. New Ollama experiments run arms one at a time by default, because parallel arms share one GPU and would skew agent time.
 
 **Small models:** a 4B model follows long Rosetta workflows and approval gates less reliably than a hosted model, and it is slower on a laptop GPU. Expect more failed or partial runs. Compare arms within the same model, not across models.
 

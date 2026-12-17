@@ -3,8 +3,8 @@
 
 /** Graphify commands that look something up in the graph (not install, update or hook-guard). */
 const LOOKUP = /\bgraphify(?:\.exe)?["']?\s+(query|def|callers|callees|chain|importers|tests|outline|path|explain|section)\b/g;
-/** Read/search tools across Claude Code, Gemini CLI and Copilot CLI. */
-const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'read_file', 'read_many_files', 'grep_search', 'search_file_content', 'glob', 'view', 'grep']);
+/** Read/search tools across Claude Code, Gemini CLI, Copilot CLI and the built-in Ollama agent. */
+const READ_TOOLS = new Set(['Read', 'Grep', 'Glob', 'read_file', 'read_many_files', 'grep_search', 'search_file_content', 'glob', 'view', 'grep', 'list_dir']);
 /** Shell commands that read or search files. */
 const SHELL_READ = /(^|[;&|(]\s*|\s)(rg|grep|git grep|cat|head|tail|Get-Content|Select-String|findstr|sed -n)\b/;
 const SHELL_TOOLS = /^(Bash|PowerShell|run_shell_command|bash|powershell|shell)$/;

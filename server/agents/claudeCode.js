@@ -96,6 +96,10 @@ export const claudeCode = {
    * @param {AbortSignal} [o.signal]
    */
   async run(o) {
+    if (!(await which('claude'))) {
+      return { sessionId: o.resume || null, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, costUsd: 0, turns: 0, durationMs: 0, resultText: '', isError: true, aborted: false,
+        error: 'Claude Code is not installed on this machine (the claude command was not found). Install it, or create the experiment with another agent, such as Ollama (local model).', models: [] };
+    }
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--dangerously-skip-permissions'];
     if (o.model) args.push('--model', o.model);
     if (o.resume) args.push('--resume', o.resume);

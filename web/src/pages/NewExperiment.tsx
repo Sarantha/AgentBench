@@ -54,6 +54,15 @@ export function NewExperimentPage() {
     if (id === 'gemini' || id === 'ollama') setParallel(false);
   };
 
+  // On a machine without Claude Code but with Ollama running, start with the Ollama agent.
+  const [agentTouched, setAgentTouched] = useState(false);
+  useEffect(() => {
+    if (!meta || agentTouched) return;
+    api<Record<string, { ok?: boolean; noModels?: boolean }>>('GET', '/api/prereqs').then((p) => {
+      if (!p['claude-code']?.ok && p.ollama?.ok && !p.ollama.noModels && meta.agents.some((a) => a.id === 'ollama')) pickAgent('ollama');
+    }).catch(() => {});
+  }, [meta]);
+
   const toggle = (a: ArmKey) => setArms((s) => (s.includes(a) ? s.filter((x) => x !== a) : [...s, a]));
   const usesGraphify = arms.includes('graphify') || arms.includes('both');
   const pairSelected = arms.includes('rosetta') && arms.includes('both');
@@ -131,7 +140,7 @@ export function NewExperimentPage() {
           <div className="grid-2">
             <div className="field">
               <label htmlFor="agent">Coding agent</label>
-              <select id="agent" className="select" value={agent} onChange={(e) => pickAgent(e.target.value)}>
+              <select id="agent" className="select" value={agent} onChange={(e) => { setAgentTouched(true); pickAgent(e.target.value); }}>
                 {meta?.agents.map((a) => <option key={a.id} value={a.id} disabled={!a.available}>{a.name}{a.available ? '' : ' (planned)'}</option>)}
               </select>
               <span className="help">
@@ -140,7 +149,7 @@ export function NewExperimentPage() {
                   : isGemini
                     ? 'Uses your Gemini API key. Rosetta arms load Rosetta as a Gemini extension. Graphify arms get its Gemini skill, GEMINI.md and hook. Each run uses its own Gemini home, so your ~/.gemini is never loaded.'
                     : isOllama
-                      ? 'Claude Code runs a local Ollama model, so Rosetta and Graphify are installed exactly as for Claude Code. Free, and nothing leaves this computer. Small models follow long Rosetta workflows less reliably.'
+                      ? 'AgentBench’s built-in agent runs a local Ollama model with its own file, search and shell tools. No Claude Code or other agent is needed, and nothing leaves this computer. Rosetta’s skills, workflows and subagents load from the plugin files; Graphify arms get its project skill and CLAUDE.md. Small models follow long Rosetta workflows less reliably.'
                       : 'Adapters are pluggable. See server/agents/index.js.'}
               </span>
             </div>

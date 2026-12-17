@@ -14,7 +14,7 @@ const TOOLS: { key: string; name: string; what: string; install?: string; instal
   { key: 'claude-code', name: 'Claude Code', what: 'Coding agent (headless, stream-json token reporting)' },
   { key: 'github-copilot', name: 'GitHub Copilot CLI', what: 'Coding agent. Installed into AgentBench’s tools folder, not globally.', install: 'copilot', installLabel: 'Install / update' },
   { key: 'gemini', name: 'Gemini CLI', what: 'Coding agent. Uses a Gemini API key. Installed into AgentBench’s tools folder, not globally.', install: 'gemini', installLabel: 'Install / update' },
-  { key: 'ollama', name: 'Ollama', what: 'Runs a local model (for example qwen3.5:4b) through Claude Code. Install Ollama from ollama.com.', install: 'ollama-pull', installLabel: 'Pull qwen3.5:4b' },
+  { key: 'ollama', name: 'Ollama', what: 'Runs a local model (for example qwen3.5:4b) with AgentBench’s built-in agent. Needs no other agent. Install Ollama from ollama.com.', install: 'ollama-pull', installLabel: 'Pull qwen3.5:4b' },
   { key: 'git', name: 'Git', what: 'Workspace isolation and diffs' },
   { key: 'rosetta', name: 'Rosetta plugin', what: 'Cloned into AgentBench and loaded per arm with --plugin-dir', install: 'rosetta', installLabel: 'Clone / update' },
   { key: 'uv', name: 'uv', what: 'Python tool installer used for Graphify', install: 'uv', installLabel: 'Install' },
@@ -45,7 +45,8 @@ export function PrereqPanel() {
           <tbody>
             {TOOLS.map((t) => {
               const s = p?.[t.key];
-              const optional = t.key === 'github-copilot' || t.key === 'gemini' || t.key === 'ollama';
+              // Each agent is optional: an experiment needs only the one it uses.
+              const optional = t.key === 'claude-code' || t.key === 'github-copilot' || t.key === 'gemini' || t.key === 'ollama';
               const signedOut = s?.ok && s.loggedIn === false;
               const noKey = s?.ok && s.keySet === false;
               const noModels = s?.ok && s.noModels === true;
@@ -129,7 +130,7 @@ function OllamaSettings({ status, onSaved }: { status: any; onSaved: () => void 
       <button className="btn sm primary" type="submit" disabled={busy}>Save</button>
       <button className="btn sm ghost" type="button" onClick={() => { setEditing(false); load(); }}>Cancel</button>
       <span className="help" style={{ flexBasis: '100%' }}>
-        Claude Code's system prompt and tools alone need about 20k tokens, and Rosetta adds more, so keep at least 32k. A larger context needs more GPU memory.
+        Rosetta's rules and workflows need about 10-20k tokens before any code is read, so keep at least 32k. A larger context needs more GPU memory.
       </span>
     </form>
   );
